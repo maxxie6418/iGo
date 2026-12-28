@@ -1,0 +1,200 @@
+import { Palette, Metrics, PanelScroll as ScrollView } from "shared.slint";
+
+// This state belongs to the file panel. 'enabled' is the only persisted value.
+export global Preview {
+    in-out property <bool> enabled;
+    in-out property <bool> expanded;
+    in-out property <string> item;
+    in-out property <string> stamp;
+    in-out property <string> name;
+    in-out property <bool> folder;
+    in-out property <string> badge;
+    in-out property <string> kind;
+    in-out property <string> size;
+    in-out property <string> location;
+    in-out property <string> dimensions;
+    in-out property <string> modified;
+    in-out property <string> message;
+    in-out property <string> excerpt;
+    in-out property <image> picture;
+}
+
+// Use one file symbol in both the search results and the details pane.
+// It depends only on the extension. No thumbnail or Shell query on a row.
+export component FileGlyph inherits Rectangle {
+    in property <string> badge;
+    in property <bool> folder;
+    private property <color> tint: badge == "PDF" ? Palette.file-pdf :
+        badge == "X" || badge == "CSV" || badge == "TSV" ? Palette.file-sheet :
+        badge == "W" ? Palette.file-doc : badge == "P" ? Palette.file-slide : Palette.file-text;
+    if root.folder : Rectangle {
+        Path {
+            viewbox-width: 32; viewbox-height: 32; width: parent.width; height: parent.height;
+            commands: "M1 9 Q1 5 5 5 H12 L16 8 H27 Q31 8 31 12 V24 Q31 27 27 27 H5 Q1 27 1 24 Z";
+            fill: Palette.file-folder.darker(0.16);
+        }
+        Rectangle { y: parent.height * 0.31; width: 83%; height: 40%; border-radius: 1px; background: Palette.on-primary; }
+        Rectangle {
+            y: parent.height * 0.38; width: 94%; height: 47%; border-radius: root.width * 0.09; background: Palette.file-folder;
+            Rectangle { width: 33%; height: 21%; border-radius: 1px; background: Palette.file-folder.darker(0.14); }
+        }
+    }
+    if !root.folder && root.badge == "image" : Rectangle {
+        width: 94%; height: 78%; clip: true; border-radius: root.width * 0.13;
+        background: Palette.file-image;
+        Rectangle {
+            width: 81%; height: 79%; clip: true; border-radius: root.width * 0.06;
+            background: Palette.file-image.mix(Palette.panel, 0.28);
+            Rectangle { x: parent.width * 0.61; y: parent.height * 0.13; width: 23%; height: self.width; border-radius: self.width/2; background: Palette.file-folder; }
+            Path {
+                width: parent.width; height: parent.height; viewbox-width: 24; viewbox-height: 18;
+                commands: "M0 13 L7 5 L14 14 L18 9 L24 14 V18 H0 Z"; fill: Palette.file-image;
+            }
+            Path {
+                width: parent.width; height: parent.height; viewbox-width: 24; viewbox-height: 18;
+                commands: "M0 14 L5 10 L11 15 L18 8 L24 14 V18 H0 Z"; fill: Palette.file-image.darker(0.34);
+            }
+        }
+    }
+    if !root.folder && root.badge != "image" : Rectangle {
+        Path {
+            viewbox-width: 32; viewbox-height: 32; width: parent.width; height: parent.height;
+            commands: "M7 1.5 H19 L26.5 9 V28 Q26.5 30.5 24 30.5 H7 Q4.5 30.5 4.5 28 V4 Q4.5 1.5 7 1.5 Z";
+            fill: root.tint.with-alpha(0.1); stroke: root.tint.with-alpha(0.52); stroke-width: root.width * 0.032;
+        }
+        Path {
+            viewbox-width: 32; viewbox-height: 32; width: parent.width; height: parent.height;
+            commands: "M19 1.5 V9 H26.5 Z M9 12 H22 M9 15 H18";
+            fill: root.tint.with-alpha(0.58); stroke: root.tint.with-alpha(0.72); stroke-width: root.width * 0.032;
+        }
+        if root.badge != "" : Rectangle {
+            x: parent.width * 0.06; y: parent.height * 0.56; width: 72%; height: 35%; border-radius: root.width * 0.055;
+            background: root.tint;
+            Text {
+                color: Palette.panel; text: root.badge; font-family: Metrics.latin-font;
+                font-weight: 700; font-size: root.width * 0.28;
+            }
+        }
+    }
+}
+
+export component PreviewButton inherits Rectangle {
+    callback toggle();
+    accessible-role: button;
+    accessible-label: Preview.expanded ? "收起预览" : "展开预览";
+    accessible-action-default => { root.toggle(); }
+    border-radius: 6px;
+    background: hit.pressed ? Palette.pressed : Preview.expanded || hit.has-hover ? Palette.light : transparent;
+    private property <color> tint: Preview.expanded || hit.has-hover ? Palette.accent : Palette.muted;
+    Rectangle {
+        x: 11px; width: 12px; height: 11px; border-width: 1.1px;
+        border-color: root.tint; border-radius: 2.2px;
+        Rectangle { x: 7px; width: 1.1px; background: root.tint; }
+    }
+    Text { x: 29px; text: "预览"; font-size: 12px; color: root.tint; }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.toggle(); } }
+}
+
+component Fact inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <bool> latin;
+    height: max(26px, value-text.preferred-height + 8px);
+    Text { x: 0; y: 4px; text: root.title; color: Palette.muted; font-size: 12.5px; }
+    value-text := Text {
+        x: 58px; y: 4px; width: parent.width - self.x; wrap: char-wrap;
+        text: root.value; horizontal-alignment: right; color: Palette.text; font-size: 12.5px;
+        font-family: root.latin ? Metrics.latin-font : Metrics.ui-font;
+    }
+}
+
+component FileAction inherits Rectangle {
+    in property <string> label;
+    in property <image> art;
+    callback invoke();
+    private property <string> pressed-id;
+    private property <string> pressed-stamp;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.invoke(); }
+    width: 84px; height: 30px; border-radius: 6px;
+    background: hit.pressed ? Palette.pressed : hit.has-hover ? Palette.light : transparent;
+    Image { x: 6px; width: 15px; height: 15px; source: root.art; colorize: Palette.accent; }
+    Text { x: 26px; text: root.label; font-size: 12.5px; color: Palette.accent; }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.pressed-id = Preview.item;
+                root.pressed-stamp = Preview.stamp;
+            }
+        }
+        clicked => {
+            if root.pressed-id == Preview.item && root.pressed-stamp == Preview.stamp { root.invoke(); }
+        }
+    }
+}
+
+export component PreviewPane inherits Rectangle {
+    callback action(string, string);
+    clip: true;
+    background: Palette.panel;
+    Rectangle { x: 0; width: 1px; background: Palette.edge; }
+    private property <string> target: Preview.item;
+    changed target => { body.content-y = 0px; }
+    body := ScrollView {
+        x: 1px; y: 0; width: parent.width - 1px; height: max(0px, parent.height - 49px);
+        content-width: self.visible-width; content-height: max(self.height, facts.preferred-height + 22px);
+        facts := VerticalLayout {
+            x: 15px; y: 14px; width: body.visible-width - 30px; height: self.preferred-height;
+            Rectangle {
+                height: 117px; border-radius: 7px; background: Palette.surface; clip: true;
+                if Preview.picture.width > 0 : Image {
+                    width: parent.width; height: parent.height; source: Preview.picture; image-fit: contain;
+                }
+                if Preview.excerpt != "" : ScrollView {
+                    x: 10px; y: 9px; width: parent.width - 20px; height: parent.height - 18px;
+                    content-width: self.visible-width;
+                    content-height: max(self.height, sample.preferred-height);
+                    sample := Text {
+                        // Reserve the overlay thumb's hit strip so it never covers excerpt characters.
+                        x: 0; y: 0; width: parent.visible-width - 12px; height: self.preferred-height;
+                        text: Preview.excerpt; wrap: char-wrap; color: Palette.text; font-size: 13px;
+                    }
+                }
+                if Preview.message != "" : Text {
+                    width: parent.width - 20px; wrap: char-wrap; horizontal-alignment: center;
+                    text: Preview.message; color: Palette.muted; font-size: 12px;
+                }
+                if Preview.message == "" && Preview.excerpt == "" && Preview.picture.width == 0 : FileGlyph {
+                    width: 60px; height: self.width; folder: Preview.folder; badge: Preview.badge;
+                }
+            }
+            Rectangle { height: 12px; }
+            Text {
+                text: Preview.name; wrap: char-wrap; font-weight: 600;
+                font-size: Metrics.body-size; color: Palette.ink;
+            }
+            Rectangle { height: 8px; }
+            if Preview.kind != "" : Fact { title: "类型"; value: Preview.kind; }
+            if Preview.location != "" : Fact { title: "位置"; value: Preview.location; }
+            if Preview.size != "" : Fact { title: "大小"; value: Preview.size; latin: true; }
+            if Preview.dimensions != "" : Fact { title: "尺寸"; value: Preview.dimensions; latin: true; }
+            if Preview.excerpt != "" : Fact { title: "编码"; value: "UTF-8"; latin: true; }
+            if Preview.modified != "" : Fact { title: "修改时间"; value: Preview.modified; latin: true; }
+        }
+    }
+    Rectangle {
+        x: 16px; y: max(0px, parent.height - 49px); width: parent.width - 31px; height: 49px;
+        Rectangle { y: 0; height: 1px; background: Palette.edge; }
+        FileAction {
+            x: 0; label: "打开位置"; art: @image-url("icons/folder.svg");
+            invoke => { root.action("locate", Preview.item); }
+        }
+        Rectangle { width: 1px; height: 13px; background: Palette.edge; }
+        FileAction {
+            x: parent.width - self.width; label: "复制路径"; art: @image-url("icons/copy.svg");
+            invoke => { root.action("copy", Preview.item); }
+        }
+    }
+}

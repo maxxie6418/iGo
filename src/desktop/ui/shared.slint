@@ -1,0 +1,217 @@
+export global Palette {
+    in-out property <bool> dark: false;
+    out property <color> logo-ink: dark ? #fbfaf5 : #212323;
+    out property <color> logo-dot: #ff552b;
+    in-out property <bool> frost: false;
+    out property <color> frost-fill: dark ? #18202dc2 : #f8fcffad;
+    out property <color> frost-line: dark ? #ffffff33 : #ffffffaa;
+    out property <color> frost-prompt: dark ? #bdc9dc : #526476;
+    out property <color> frost-pin: dark ? #192234ba : #f6fbffab;
+    out property <color> frost-contact: dark ? #00000055 : #0c243220;
+    out property <color> frost-depth: dark ? #00000066 : #0a294240;
+    out property <color> frost-pin-shadow: #0a23382b;
+    out property <color> frost-tab-shadow: #132f5008;
+    // Nested menus need an opaque-enough surface over readable launcher content.
+    out property <color> overlay: !frost ? panel : dark ? #1c2635 : #dce6ee;
+    out property <color> dialog-control: dark ? #1b1e24 : #f8f9fa;
+    out property <color> dialog-button: dark ? #2d313a : #f1f3f5;
+    out property <color> pin-red: dark ? #ff737a : #eb515b;
+    out property <color> pin-text: dark ? #c6d1de : #43546a;
+    out property <color> pin-muted: dark ? #9facbe : #64768a;
+    out property <color> pin-line: dark ? #cf8189 : #d97579;
+    out property <color> paper-fold-light: dark ? #927949 : #fff0a8;
+    out property <color> paper-accent: dark ? #f4d47c : #8a5613;
+    out property <color> paper-active: dark ? #ffdc7826 : #a9741826;
+    // RichEdit needs a solid paper surface, including during cross-screen moves.
+    out property <color> paper-glass: dark ? #47453a : #e7e2b5;
+    out property <color> paper: dark ? #403a2b : #fff5bd;
+    out property <color> paper-text: dark ? #f3e9c9 : #443b28;
+    out property <color> paper-strip: frost ? (dark ? #555041 : #e8db9c) : dark ? #504732 : #ffed9e;
+    out property <color> paper-muted: dark ? #c6b991 : #796738;
+    out property <color> paper-fold: dark ? #76613b : #f1d879;
+    out property <color> panel: dark ? #20232a : #edf1f5;
+    out property <color> writing: dark ? #1e2128 : #f1f4f7;
+    out property <color> writing-glass: dark ? #232a35 : #e6edf2;
+    out property <color> surface: frost ? (dark ? #0d182635 : #edf5fb63) : dark ? #1b1e24 : #f8f9fa;
+    out property <color> hover: frost ? (dark ? #ffffff13 : #6583a31c) : dark ? #2d313a : #f1f3f5;
+    out property <color> edge: frost ? (dark ? #ffffff24 : #40628926) : dark ? #333843 : #e9ecef;
+    out property <color> outline: frost ? (dark ? #ffffff33 : #70849b48) : dark ? #404651 : #dee2e6;
+    out property <color> ink: dark ? #f1f4fa : #212529;
+    out property <color> text: dark ? #e2e6ef : #343a40;
+    out property <color> muted: frost ? (dark ? #bccce0 : #50647b) : dark ? #acb6c8 : #687380;
+    out property <color> subtle: dark ? #949fb1 : #89939e;
+    out property <color> accent: dark ? #74c0fc : #1971c2;
+    out property <color> noun: dark ? #89c8ff : #276ca9;
+    out property <color> verb: dark ? #77dac1 : #087961;
+    out property <color> adjective: dark ? #c7acff : #7850b4;
+    out property <color> adverb: dark ? #ffbf79 : #9f5e1a;
+    out property <color> file-pdf: dark ? #ff9190 : #e95955;
+    out property <color> file-sheet: dark ? #5ed7a4 : #159763;
+    out property <color> file-doc: dark ? #83b9ff : #337cd8;
+    out property <color> file-slide: dark ? #ffae7d : #da682f;
+    out property <color> file-text: dark ? #abbfd8 : #6683a4;
+    out property <color> file-image: dark ? #76b9ed : #418fce;
+    out property <color> file-folder: #ffcb4d;
+    out property <color> solid: #228be6;
+    out property <color> light: dark ? #193d5f : #e7f5ff;
+    out property <color> highlight: dark ? #253849 : #f1f8ff;
+    out property <color> ring: dark ? #339af0 : #74c0fc;
+    out property <color> active: dark ? #39404e : #ffffff;
+    out property <color> pressed: dark ? #304761 : #d6eaff;
+    out property <color> primary-hover: #1c7ed6;
+    out property <color> primary-down: #1864ab;
+    out property <color> on-primary: #ffffff;
+    out property <color> shadow: dark ? #00000040 : #08183524;
+    out property <color> veil: #10243b36;
+    out property <color> favorite: #fab005;
+    out property <color> menu-shadow: #152b4126;
+    out property <color> dialog-shadow: #0d20343b;
+    out property <color> toast-shadow: #00000022;
+    out property <color> tooltip: #1d293bf4;
+    out property <color> key-overlay: #ffffff20;
+    out property <color> key: dark ? #2b3039 : #f8f9fa;
+    out property <color> key-edge: dark ? #404651 : #dce1e6;
+}
+
+// Shared launcher geometry, in logical pixels.
+export global Metrics {
+    out property <length> panel-width: 640px;
+    // Native hit regions and Slint borders use the same logical radii.
+    out property <length> radius: 15px;
+    out property <length> sheet-radius: 14px;
+    out property <length> pin-tab-radius: 10px;
+    out property <length> pin-float-radius: 11px;
+    out property <length> pin-height: 40px;
+    out property <length> paper-radius: 5px;
+    out property <length> paper-tab-radius: 8px;
+    out property <length> paper-fold-size: 22px;
+    out property <length> frame-width: 1px;
+    out property <length> header: 60px;
+    out property <length> toolbar: 32px;
+    out property <int> grid-columns: 6;
+    out property <length> tile-height: 76px;
+    out property <length> split-tile-height: 68px;
+    out property <length> action-height: 32px;
+    out property <length> small-type: 13px;
+    out property <length> popup-row: 36px;
+    out property <length> settings-row: 46px;
+    out property <length> tile-gap: 3px;
+    out property <length> row-height: 46px;
+    out property <length> row-padding: 6px;
+    // Seven rows define the shared viewport, independent of the current page.
+    out property <length> body-height: 7 * row-height + 2 * row-padding;
+    out property <length> panel-height: header + toolbar + body-height;
+    out property <length> gutter: 19px;
+    out property <length> button: 28px;
+    out property <length> mode-width: 27px;
+    out property <length> mode-height: 24px;
+    out property <length> mode-glyph: 15px;
+    out property <length> input-size: 18px;
+    out property <length> body-size: 14px;
+    out property <string> ui-font: Platform.os == OperatingSystemType.macos ? "PingFang SC" : "Microsoft YaHei UI";
+    out property <string> latin-font: Platform.os == OperatingSystemType.macos ? "Helvetica Neue" : "Segoe UI";
+    out property <duration> feedback: 85ms;
+    out property <duration> motion: 150ms;
+}
+
+// A vertical viewport with a theme-aware thumb. Keep wheel and touch
+// scrolling on the same Flickable used by Slint's standard ScrollView.
+export component PanelScroll inherits Rectangle {
+    out property <length> visible-width: root.width;
+    out property <length> visible-height: root.height;
+    in-out property <length> content-y <=> pane.content-y;
+    in property <length> content-height;
+    in property <length> content-width: root.width;
+    callback scrolled();
+    private property <length> extent: max(0px, root.content-height - root.height);
+    pane := Flickable {
+        width: root.width; height: root.height;
+        content-height: root.content-height; content-width: root.content-width;
+        mouse-drag-pan-enabled: false;
+        flicked => { root.scrolled(); }
+        @children
+    }
+    if root.extent > 0px && root.height > 24px : track := TouchArea {
+        x: root.width - self.width; y: 4px; width: 12px; height: root.height - 8px;
+        private property <length> grab;
+        private property <length> travel: self.height - thumb.height;
+        function drag-to(y: length) {
+            root.content-y = -root.extent * clamp((y - self.grab) / max(1px, self.travel), 0, 1);
+            root.scrolled();
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                if self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height {
+                    self.grab = self.mouse-y - thumb.y;
+                } else {
+                    self.grab = thumb.height / 2;
+                    self.drag-to(self.mouse-y);
+                }
+            }
+        }
+        moved => { if self.pressed { self.drag-to(self.mouse-y); } }
+        scroll-event(e) => {
+            let target = clamp(root.content-y + e.delta-y, -root.extent, 0px);
+            if target == root.content-y { return reject; }
+            root.content-y = target;
+            root.scrolled();
+            return accept;
+        }
+        thumb := Rectangle {
+            y: track.travel * clamp(-root.content-y / max(1px,root.extent), 0, 1);
+            height: min(track.height, max(20px, track.height * (root.height / max(1px,root.content-height))));
+            width: 6px; border-radius: 3px;
+            background: track.pressed ? Palette.muted : track.has-hover ? Palette.subtle : Palette.outline;
+            animate background { duration: Metrics.feedback; }
+        }
+    }
+}
+
+// Keep the hit area fixed. Only the inner surface and glyph change with state.
+export component IconButton inherits Rectangle {
+    in property <image> art;
+    in property <string> label;
+    in property <length> glyph: 16px;
+    in property <bool> segment;
+    in property <bool> active;
+    in property <bool> outlined;
+    in property <bool> primary;
+    in property <bool> disabled;
+    callback choose();
+    // A control with a changing target can bind it at press time. Accessible
+    // activation has no separate pointer gesture so arm and choose together.
+    callback arm(bool);
+    width: segment ? Metrics.mode-width : Metrics.button;
+    height: segment ? Metrics.mode-height : Metrics.button;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if !root.disabled { root.arm(true); root.choose(); } }
+    Rectangle {
+        width: parent.width - (root.segment ? 2px : 0px);
+        height: parent.height - (root.segment ? 4px : 0px);
+        border-radius: root.segment ? 5px : 7px;
+        border-width: root.outlined ? 1px : 0px;
+        border-color: Palette.ring;
+        opacity: root.disabled && root.primary ? 0.45 : 1;
+        background: root.disabled && !root.primary ? Palette.hover :
+            root.primary ? (hit.pressed ? Palette.primary-down : hit.has-hover ? Palette.primary-hover : Palette.solid) :
+            hit.pressed ? Palette.pressed : root.active ? Palette.active : hit.has-hover ? Palette.hover : transparent;
+        drop-shadow-blur: root.active ? 3px : 0px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: root.active ? Palette.shadow : transparent;
+        Image {
+            width: root.glyph; height: root.glyph; source: root.art;
+            colorize: root.primary ? Palette.on-primary : root.disabled ? Palette.subtle :
+                hit.has-hover ? Palette.accent : root.active ? Palette.ink : root.segment ? Palette.muted : Palette.text;
+        }
+    }
+    hit := TouchArea {
+        enabled: !root.disabled;
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {root.arm(true);}
+            if e.kind == PointerEventKind.cancel {root.arm(false);}
+        }
+        clicked => { root.choose(); }
+    }
+}

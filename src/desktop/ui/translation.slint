@@ -1,0 +1,260 @@
+import { Palette, Metrics, IconButton, PanelScroll as ScrollView } from "shared.slint";
+
+export struct TrRow { label: string, value: string, kind: string }
+export global Translation {
+    in-out property <[string]> providers;
+    in-out property <int> provider;
+    in-out property <bool> chinese;
+    in-out property <bool> manual;
+    in-out property <bool> undetermined;
+    in-out property <string> result;
+    in-out property <string> phonetic;
+    in-out property <string> status;
+    in-out property <string> hint;
+    in-out property <string> button;
+    in-out property <string> detail;
+    in-out property <int> count;
+    in-out property <length> offset;
+    in-out property <[TrRow]> rows;
+    in-out property <[TrRow]> forms;
+    callback request(string,string);
+}
+
+component Choice inherits Rectangle {
+    in property <string> caption;
+    in property <bool> current;
+    in property <bool> tab;
+    in property <length> size: 13px;
+    callback choose();
+    accessible-role: button;
+    accessible-label: caption;
+    accessible-action-default => {root.choose();}
+    background: tab ? transparent : hit.pressed ? Palette.pressed : root.current ? Palette.light : hit.has-hover ? Palette.hover : transparent;
+    border-radius: 6px;
+    Text {
+        text: root.caption;
+        color: root.current || hit.has-hover ? Palette.accent : root.tab ? Palette.muted : Palette.text;
+        font-size: root.size; font-weight: root.current ? 600 : 400;
+    }
+    if root.tab && root.current : Rectangle {
+        x: 6px; width: parent.width - 12px; y: parent.height - 2px; height: 2px;
+        background: Palette.accent;
+    }
+    hit := TouchArea {mouse-cursor: pointer; clicked=>{root.choose();}}
+}
+export component TranslationBar inherits Rectangle {
+    HorizontalLayout {
+        x: 0px; y: 0px; alignment: start; spacing: 6px;
+        for name[i] in Translation.providers : Choice {
+            width: name == "AI 详译" ? 58px : 38px; height: 31px;
+            caption: name; tab: true; current: i == Translation.provider;
+            choose=>{Translation.request("provider",i);}
+        }
+        // The direction follows the enabled methods, including an AI-only setup.
+        Rectangle {
+            width: 165px; height: 31px;
+            Rectangle { x: 1px; width: 1px; height: 12px; background: Palette.outline; }
+            if Translation.status == "empty" || Translation.undetermined : Text {
+                x: 14px; text: Translation.status == "empty" ? "自动识别 · 中英互译" : "自动识别";
+                font-size: 12px; color: Palette.muted;
+            }
+            if Translation.status != "empty" && !Translation.undetermined : Rectangle {
+                Choice { x: 7px; width: 42px; height: 23px; size: 12px;
+                    caption: "自动"; current: !Translation.manual;
+                    choose=>{if Translation.manual {Translation.request("source","auto");}} }
+                Choice { x: 50px; width: 42px; height: 23px; size: 12px;
+                    caption: Translation.chinese ? "中文" : "英语"; current: Translation.manual;
+                    choose=>{Translation.request("source", Translation.chinese ? "en" : "zh");} }
+                IconButton { x: 93px; segment: true; glyph: 15px;
+                    art: @image-url("icons/reverse.svg"); label: "反查译文"; disabled: Translation.result == "";
+                    choose=>{Translation.request("reverse","");} }
+                Text { x: 126px; text: Translation.chinese ? "英语" : "中文"; font-size: 12px; color: Palette.muted; }
+            }
+        }
+    }
+}
+
+// Selectable, literal text. A click copies the full field. Dragging selects a range.
+component CopyValue inherits Rectangle {
+    in property <string> value;
+    in property <color> ink: Palette.ink;
+    in property <length> size: 14px;
+    in property <string> family: Metrics.ui-font;
+    height: max(23px, body.preferred-height, plain.preferred-height);
+    accessible-role: button;
+    accessible-label: "复制 " + value;
+    accessible-action-default=>{Translation.request("copy",root.value);}
+    changed value => {body.clear-selection();}
+    FocusScope {
+        focus-on-click: false; focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            if e.text == Key.Escape {Translation.request("focus","");return accept;}
+            if e.text == Key.Tab {if !e.repeat && !e.modifiers.shift {Translation.request("next","");} return accept;}
+            return reject;
+        }
+        // The parent observes hover. The child owns the entire selection gesture.
+        area := TouchArea {
+            body := StyledText {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                default-font-size: root.size; default-font-family: root.family; default-color: root.ink;
+                vertical-alignment: center; selectable: true;
+                // Slint parses the fixed template and inserts the string argument
+                // as literal text. Never concatenate provider data into markup.
+                text: @markdown("[\{root.value}](copy)");
+                selection-background-color: Palette.solid; selection-foreground-color: Palette.on-primary;
+                link-color: self.has-selection ? root.ink : area.has-hover ? Palette.accent : transparent;
+                link-clicked(link) => {
+                    if link == "copy" && !self.has-selection { Translation.request("copy",root.value); }
+                }
+            }
+            plain := Text {
+                visible: !body.has-selection && !area.has-hover;
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                text: root.value; color: root.ink; font-size: root.size; font-family: root.family;
+                wrap: word-wrap; vertical-alignment: center;
+            }
+        }
+    }
+}
+
+component Primary inherits Rectangle {
+    height: max(38px, title.preferred-height + 4px);
+    title := StyledText {
+        selectable: true;
+        selection-background-color: Palette.solid; selection-foreground-color: Palette.on-primary;
+        changed text => {self.clear-selection();}
+        x: 0; width: min(self.preferred-width + 2px, parent.width - (Translation.count > 0 ? 285px : 105px));
+        text: @markdown("**\{Translation.result}**"); default-color: Palette.ink;
+        default-font-size: Translation.count > 0 ? 21px : 16px;
+    }
+    note := Text {
+        x: title.width + 8px; width: min(self.preferred-width + 2px, max(0px,parent.width - self.x - 170px));
+        text: Translation.phonetic; overflow: elide; font-size: 13px; color: Palette.muted;
+        font-family: Metrics.latin-font;
+    }
+    if Translation.count > 0 : Rectangle {
+        x: note.x + note.width + 6px; width: 62px; height: 21px;
+        background: Palette.surface; border-width: 1px; border-color: Palette.edge; border-radius: 5px;
+        Text { text: "\{Translation.count} 个义项"; font-size: 12px; color: Palette.muted; }
+    }
+    Rectangle {
+        x: parent.width - 88px; y: 3.5px; width: 88px; height: 31px; border-radius: 7px;
+        background: Palette.light; border-color: Palette.ring; border-width: hit.has-hover ? 1px : 0px;
+        Image {x: 8px; width: 16px; height: 16px; source: @image-url("icons/copy.svg"); colorize: Palette.accent;}
+        Text {x: 30px; text: "复制"; color: Palette.accent; font-size: 13px; font-weight: 500;}
+        Rectangle {
+            x: 62px; width: 18px; height: 18px; border-radius: 4px; background: Palette.panel;
+            Image {width: 12px; height: 12px; source: @image-url("icons/enter.svg"); colorize: Palette.accent;}
+        }
+        hit := TouchArea {mouse-cursor: pointer; clicked=>{Translation.request("primary","");}}
+    }
+}
+component Definition inherits Rectangle {
+    in property <TrRow> datum;
+    in property <length> column;
+    private property <bool> sense: datum.kind == "sense";
+    private property <color> tint: datum.label.ends-with("动词") ? Palette.verb :
+        datum.label == "形容词" ? Palette.adjective : datum.label == "副词" ? Palette.adverb : Palette.noun;
+    height: max(25px, value.height + 2px, caption.preferred-height + 5px);
+    Rectangle {
+        x: 0; y: 3px; height: max(19px,caption.preferred-height + 2px);
+        width: min(root.column - 10px,caption.preferred-width + (root.sense ? 9px : 1px));
+        background: root.sense && root.datum.label != "" ? root.tint.with-alpha(0.09) : transparent;
+        border-radius: 4px;
+        caption := Text {width: parent.width - (root.sense ? 6px : 0px); text: root.datum.label; wrap: char-wrap;
+            color: root.sense ? root.tint : Palette.muted; font-size: root.sense ? 11.5px : 12px; horizontal-alignment: center;}
+    }
+    value := CopyValue { x: root.column; width: parent.width - self.x; value: root.datum.value;
+        size: root.sense ? 14px : 13px; ink: root.sense ? Palette.ink : Palette.muted; }
+}
+
+// Each line takes the height of its tallest spelling, including wrapped variants.
+component FormLine inherits Rectangle {
+    in property <int> line;
+    in property <length> column;
+    height: cells.preferred-height + 4px;
+    if root.line == 0 : Text {
+        x: 0; y: 0; height: 18px; vertical-alignment: center;
+        text: "词形"; color: Palette.muted; font-size: 12px;
+    }
+    cells := HorizontalLayout {
+        x: root.column; y: 0; width: root.width - root.column;
+        alignment: start; spacing: 12px;
+        for i in min(4,Translation.forms.length - root.line * 4) : Rectangle {
+            private property <TrRow> form: Translation.forms[root.line * 4 + i];
+            width: (root.width - root.column - 36px) / 4;
+            height: name.height + spelling.height;
+            name := Text {
+                x: 0; y: 0; width: parent.width; height: max(18px,self.preferred-height);
+                text: parent.form.label; font-size: 11.5px; color: Palette.muted;
+                wrap: word-wrap; vertical-alignment: center;
+            }
+            spelling := CopyValue {
+                x: 0; y: name.height; width: parent.width;
+                value: parent.form.value; family: Metrics.latin-font;
+            }
+        }
+    }
+}
+
+export component TranslationBody inherits Rectangle {
+    private property <string> status: Translation.status;
+    private property <length> ideal: max(68px,stack.preferred-height + 22px);
+    // All sections share one text edge. Only longer tags such as 不及物动词 widen it.
+    private property <length> column: clamp(labels.preferred-width + 19px, 64px, 90px);
+    Rectangle {
+        visible: false;
+        labels := VerticalLayout {
+            for record in Translation.rows : Text {
+                text: record.label; font-size: record.kind == "sense" ? 11.5px : 12px;
+            }
+        }
+    }
+    view := ScrollView {
+        content-y <=> Translation.offset;
+        width: root.width; height: root.height; content-width: self.visible-width;
+        content-height: max(self.height,root.ideal);
+        stack := VerticalLayout {
+            x: Metrics.gutter; y: 10px; width: view.visible-width - 2 * Metrics.gutter;
+            height: self.preferred-height; spacing: 2px;
+            if Translation.hint != "" || Translation.button != "" : Rectangle {
+                height: max(44px,hint.preferred-height + 6px);
+                hint := Text { x: 0; width: parent.width - (root.status == "missing" ? 222px : Translation.button == "" ? 0px : 127px);
+                    text: Translation.hint; font-size: 13px; color: Palette.muted; wrap: word-wrap; }
+                // Keep this hit area away from the next page's send button.
+                if root.status == "missing" : Choice { x: parent.width - 208px; width: 90px; height: 31px;
+                    caption: "切到云端"; current: true; choose=>{Translation.request("use-cloud","");}}
+                if Translation.status == "running" && Translation.button != "" : Choice {x: parent.width - 112px; width: 112px; height: 31px;
+                    caption: "停止"; current: true; choose=>{Translation.request("stop","");}}
+                if Translation.status != "running" && Translation.button != "" : Choice {x: parent.width - 112px; width: 112px; height: 31px;
+                    caption: Translation.button; current: root.status != "missing"; choose=>{Translation.request(root.status == "scheduled" ? "stop" : "run","");}}
+            }
+            if root.status == "miss" || (Translation.undetermined && root.status != "running" && root.status != "wait") : Rectangle {
+                height: 34px;
+                Text { x: 0; text: "原文语言"; color: Palette.muted; font-size: 13px; }
+                Choice { x: 64px; width: 60px; height: 28px; caption: "中文";
+                    current: !Translation.undetermined && Translation.chinese;
+                    choose=>{Translation.request("source","zh");} }
+                Choice { x: 130px; width: 60px; height: 28px; caption: "英语";
+                    current: !Translation.undetermined && !Translation.chinese;
+                    choose=>{Translation.request("source","en");} }
+            }
+            if Translation.result != "" : Primary {}
+            for i in min(Translation.count,Translation.rows.length) : Definition {
+                datum: Translation.rows[i]; column: root.column;
+            }
+            if Translation.forms.length > 0 || Translation.rows.length > Translation.count : Rectangle {
+                height: 15px;
+                Rectangle { height: 1px; background: Palette.edge; }
+            }
+            for index in Math.ceil(Translation.forms.length / 4) : FormLine {
+                line: index; column: root.column;
+            }
+            // A dictionary's English definitions are independent of its Chinese senses.
+            for i in max(0,Translation.rows.length - Translation.count) : Definition {
+                datum: Translation.rows[Translation.count + i]; column: root.column;
+            }
+            if Translation.detail != "" : CopyValue {value: Translation.detail; ink: Palette.text;}
+        }
+    }
+}

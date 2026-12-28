@@ -1,0 +1,3 @@
+// The tray and native windows load this RT_GROUP_ICON from the executable.
+101 ICON "iGo.ico"
+1 24 "iGo.manifest"

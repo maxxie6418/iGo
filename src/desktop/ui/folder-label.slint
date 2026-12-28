@@ -1,0 +1,43 @@
+import { Action, DialogSurface, CloseButton } from "v2.slint";
+import { Palette } from "shared.slint";
+
+export component FolderLabel inherits Rectangle {
+    in-out property <string> value;
+    in property <string> path;
+    callback action(string,string);
+    public function edit() { field.focus(); field.select-all(); }
+    background: Palette.veil;
+    TouchArea {}
+    DialogSurface {
+        width: min(420px,parent.width - 32px); height: 207px; border-radius: 15px;
+        Text { x: 22px; y: 0px; height: 41px; vertical-alignment: center; text: "修改显示名"; color: Palette.ink; font-size: 14px; font-weight: 600; }
+        CloseButton { x: parent.width - 43px; y: 9px; label: "关闭"; choose=>{root.action("folder-cancel","");} }
+        Rectangle { y: 41px; height: 1px; background: Palette.edge; }
+        Rectangle {
+            x: 22px; y: 59px; width: parent.width - 44px; height: 35px; background: Palette.dialog-control;
+            border-radius: 7px; border-width: 1px; border-color: field.has-focus ? Palette.ring : Palette.outline;
+            Rectangle {
+                width: parent.width - 18px; clip: true;
+                field := TextInput {
+                    x: 0px; width: parent.width; text <=> root.value; color: Palette.ink;
+                    font-size: 14px; single-line: true; vertical-alignment: center;
+                    accessible-label: "收藏显示名";
+                    cursor-position-changed(p)=>{
+                        if p.x + self.x < 0px || p.x < parent.width - 2px {self.x = min(0px,-p.x + parent.width - 2px);}
+                        if p.x + self.x > parent.width - 2px {self.x = parent.width - 2px - p.x;}
+                    }
+                    key-pressed(e)=>{
+                        if self.preedit-text != "" {return reject;}
+                        if e.text == Key.Escape {root.action("folder-cancel",""); return accept;}
+                        if e.text == Key.Return {if !e.repeat {root.action("folder-save",root.value);} return accept;}
+                        return reject;
+                    }
+                }
+            }
+        }
+        Text { x: 22px; y: 104px; text: "留空可恢复原名，不会重命名文件夹。"; color: Palette.muted; font-size: 12px; }
+        Text { x: 22px; y: 122px; width: parent.width - 44px; text: root.path; overflow: elide; color: Palette.muted; font-size: 12px; }
+        Action {x: parent.width - 140px; y: 153px; width: 54px; label: "取消"; choose=>{root.action("folder-cancel","");}}
+        Action {x: parent.width - 76px; y: 153px; width: 54px; label: "保存"; primary: true; choose=>{root.action("folder-save",root.value);}}
+    }
+}

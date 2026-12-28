@@ -1,0 +1,88 @@
+import { Palette, Metrics } from "shared.slint";
+import { NoteBar } from "tools.slint";
+import { PathTip } from "entries.slint";
+
+component PaperButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> format-button;
+    callback click();
+    height: 24px; width: 27px; border-radius: 5px;
+    accessible-role: button; accessible-label: label;
+    accessible-action-default => {root.click();}
+    background: selected ? Palette.paper-active : hit.has-hover ? Palette.paper-muted.with-alpha(0.09) : transparent;
+    private property <color> ink: selected ? Palette.paper-accent : hit.has-hover ? Palette.paper-text : Palette.paper-muted;
+    if !format-button : Image { width: 15px; height: 15px; source: root.icon; colorize: root.ink; }
+    if format-button : Text { text: "Aa"; font-size: 14px; color: root.ink; font-weight: 600; horizontal-alignment: center; }
+    hit := TouchArea { mouse-cursor: pointer; clicked => {root.click();}
+        Tooltip { PathTip {value: root.label;} }
+    }
+}
+
+export component DeskWindow inherits Window {
+    title: "iGo · 桌面便签"; icon: @image-url("icons/planet.svg");
+    no-frame: true; always-on-top: root.front || root.folded;
+    background: Palette.frost ? Palette.paper-glass : Palette.paper; preferred-width: 336px; preferred-height: 316px;
+    min-width: 20px; min-height: 64px;
+    default-font-family: Metrics.ui-font; default-font-size: Metrics.body-size;
+    in property <bool> front;
+    in property <bool> folded;
+    in property <bool> tools;
+    in property <int> active;
+    in property <bool> pinned;
+    in property <bool> reminded;
+    in property <string> status;
+    out property <length> editor-top: 28px;
+    out property <length> editor-bottom: root.tools ? 33px : Metrics.paper-fold-size;
+    callback dispatch(string);
+    callback shift(float,float,bool);
+    changed width => {root.dispatch("desk-layout");}
+    changed height => {root.dispatch("desk-layout");}
+    if root.folded : Rectangle {
+        background: Palette.paper-strip;
+        Text { text: "便\n签"; font-size: 12px; color: Palette.paper-text; horizontal-alignment: center; }
+        TouchArea { mouse-cursor: pointer; clicked => {root.dispatch("desk-focus");} }
+    }
+    if !root.folded : Rectangle {
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: root.editor-top; background: Palette.paper-strip;
+            if root.status != "" : Text { text: root.status; width: parent.width - 132px; overflow: elide; horizontal-alignment: center;
+                color: Palette.paper-text; font-size: 12px; }
+            header := TouchArea {
+                opacity: self.has-hover ? 1 : 0;
+                animate opacity {duration: 140ms;}
+                PaperButton { x: 5px; icon: @image-url("icons/desk-merge.svg"); label: "收回便签"; click => {root.dispatch("desk-merge");} }
+                PaperButton { x: 33px; format-button: true; label: "文字格式"; selected: root.tools; click => { root.dispatch("desk-tools"); } }
+                PaperButton { x: parent.width - 60px; icon: @image-url("icons/desk-front.svg"); selected: root.front;
+                    label: root.front ? "取消窗口置顶" : "窗口置顶"; click => {root.dispatch("desk-front");} }
+                PaperButton { x: parent.width - 32px; icon: @image-url("icons/x.svg"); label: "关闭桌面便签，保留正文";
+                    click => {root.dispatch("desk-close");} }
+                if root.status == "" : Rectangle {width: 30px; height: 3px; border-radius: 2px; background: Palette.paper-muted.with-alpha(0.32);}
+                TouchArea {
+                    x: 64px; width: parent.width - 128px; mouse-cursor: self.pressed ? grabbing : grab;
+                    moved => { if self.pressed {root.shift((self.mouse-x - self.pressed-x)/1px,(self.mouse-y - self.pressed-y)/1px,false);} }
+                    pointer-event(e) => {if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {root.dispatch("desk-drop");}}
+                }
+            }
+        }
+        if root.tools : Rectangle {
+            x: 0; y: parent.height - self.height; width: parent.width; height: root.editor-bottom;
+            NoteBar { x: 9px; width: 256px; height: 25px; paper: true; active: root.active; pinned: root.pinned; reminded: root.reminded;
+                format(op) => {root.dispatch("desk-format-" + op);} }
+        }
+        Path {
+            x: parent.width - self.width; y: parent.height - self.height;
+            width: Metrics.paper-fold-size; height: Metrics.paper-fold-size;
+            commands: "M 0 22 L 0 4 Q 0 0 4 0 L 22 0 Z";
+            fill: @linear-gradient(135deg, Palette.paper-fold-light, Palette.paper-fold 50%);
+        }
+        TouchArea {
+            x: parent.width - self.width; y: parent.height - self.height;
+            width: Metrics.paper-fold-size; height: Metrics.paper-fold-size;
+            mouse-cursor: nwse-resize;
+            moved => { if self.pressed { root.shift((self.mouse-x - self.pressed-x)/1px,(self.mouse-y - self.pressed-y)/1px,true); } }
+            pointer-event(e) => {if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {root.dispatch("desk-size");}}
+        }
+    }
+}

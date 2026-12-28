@@ -1,0 +1,207 @@
+import { Action, DialogSurface } from "v2.slint";
+import {Palette} from "shared.slint";
+import {Chat} from "chat.slint";
+
+component Field inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> secret;
+    in-out property <string> value;
+    out property <bool> focused: input.has-focus;
+    out property <bool> composing: input.preedit-text != "";
+    callback accept-input();
+    callback edited();
+    public function activate() { input.focus(); }
+    height: 36px;
+    Text { x: 0; text: root.label; font-size: 13px; color: Palette.text; }
+    field := Rectangle {
+        x: 76px; width: parent.width - self.x; height: 34px; clip: true;
+        border-radius: 6px; border-width: 1px; border-color: input.has-focus ? Palette.ring : Palette.outline;
+        Rectangle {
+            x: 8px; width: parent.width - 16px; clip: true;
+            if root.value == "" && input.preedit-text == "" : Text {
+                x: 0; text: root.hint; font-size: 12px; color: Palette.muted;
+            }
+            input := TextInput {
+                x: 0; y: 0; width: parent.width; height: parent.height; vertical-alignment: center;
+                single-line: true; input-type: root.secret ? password : text;
+                text <=> root.value; font-size: 13px; color: Palette.ink;
+                accessible-label: root.label;
+                edited => { root.edited(); }
+                cursor-position-changed(p)=>{
+                    if p.x + self.x < 0px || p.x < parent.width - 2px {self.x = min(0px,-p.x + parent.width - 2px);}
+                    if p.x + self.x > parent.width - 2px {self.x = parent.width - 2px - p.x;}
+                }
+                key-pressed(e)=>{
+                    if self.preedit-text != "" {return reject;}
+                    if e.text == Key.Return {if !e.repeat {root.accept-input();} return accept;}
+                    return reject;
+                }
+            }
+        }
+    }
+}
+export component Connection inherits Rectangle {
+    in property <bool> cloud;
+    in property <[string]> choices;
+    in property <int> chosen;
+    in property <bool> needs-key;
+    in property <bool> saved;
+    in property <bool> verified;
+    in property <string> url;
+    in property <string> model;
+    in property <string> active-model;
+    in property <string> error;
+    private property <bool> can-remove: root.saved && root.model == model-id.value && root.needs-key;
+    private property <bool> has-chat: !root.cloud && Chat.messages.length > 0;
+    in-out property <string> confirmation;
+    private property <bool> confirm-remove: confirmation == "remove";
+    private property <bool> confirm-switch: confirmation == "switch";
+    // Tab order: service, model / APP ID, secret, delete, cancel, save.
+    private property <int> nav-index;
+    callback cancel();
+    callback pick(int);
+    callback save(string,string,string,bool);
+    function disarm() {
+        root.confirmation = "";
+    }
+    function submit() {
+        if root.has-chat && (root.active-model != model-id.value || key.value != "") && !root.confirm-switch {
+            root.confirmation = "switch";
+            root.nav-index = 5;
+            nav.focus();
+            return;
+        }
+        root.disarm();
+        root.save(root.url,model-id.value,key.value,false);
+    }
+    function remove-key() {
+        if !root.can-remove {return;}
+        if !root.confirm-remove {
+            root.confirmation = "remove";
+            root.nav-index = 3;
+            nav.focus();
+            return;
+        }
+        root.disarm();
+        root.save(root.url,root.model,"",true);
+    }
+    function navigate(reverse:bool) {
+        root.disarm();
+        let index = model-id.focused ? 1 : key.focused ? 2 : root.nav-index;
+        let first-action = root.can-remove ? 3 : 4;
+        let next = reverse && index == first-action ? (root.needs-key ? 2 : 0) :
+            !reverse && (index == 2 || (index == 0 && !root.needs-key)) ? first-action :
+            Math.mod(index + (reverse ? 5 : 1),6);
+        if next == 1 { model-id.activate(); }
+        else if next == 2 { key.activate(); }
+        else { root.nav-index = next; nav.focus(); }
+    }
+    function reset-fields() {
+        root.disarm();
+        root.nav-index = 0;
+        key.value = ""; model-id.value = root.model;
+        if root.needs-key {
+            if root.model != "" {key.activate();} else {model-id.activate();}
+        } else { nav.focus(); }
+    }
+    function select-choice(i:int) {
+        if root.chosen != i { root.pick(i); root.reset-fields(); }
+    }
+    init => { root.reset-fields(); }
+    background: Palette.veil;
+    TouchArea {clicked=>{root.cancel();}}
+    FocusScope {
+        focus-on-click: false;
+        capture-key-pressed(e)=>{
+            if model-id.composing || key.composing {return reject;}
+            if e.text == Key.Tab {
+                if !e.repeat {root.navigate(e.modifiers.shift);}
+                return accept;
+            }
+            if e.text == Key.Escape {
+                if !e.repeat {
+                    if root.confirm-switch || root.confirm-remove {root.disarm();}
+                    else {root.cancel();}
+                }
+                return accept;
+            }
+            if e.modifiers.control && (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                if !e.repeat {root.select-choice(Math.mod(root.chosen + (e.text == Key.RightArrow ? 1 : root.choices.length - 1),root.choices.length));}
+                return accept;
+            }
+            return reject;
+        }
+        nav := FocusScope {
+            focus-on-click: false;
+            key-pressed(e)=>{
+                if e.text == Key.Return || e.text == " " {
+                    if !e.repeat {
+                        if root.nav-index == 3 {root.remove-key();}
+                        else if root.nav-index == 4 {root.cancel();}
+                        else {root.submit();}
+                    }
+                    return accept;
+                }
+                if root.nav-index == 0 && (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                    root.select-choice(Math.mod(root.chosen + (e.text == Key.RightArrow ? 1 : root.choices.length - 1),root.choices.length));
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        DialogSurface {
+            TouchArea {}
+            Text {x: 20px; y: 13px; text: root.cloud ? "翻译服务" : "模型连接"; font-size: 16px; font-weight: 600; color: Palette.ink;}
+            Rectangle {
+                y: 49px; x: 20px; width: parent.width - 40px; height: 32px;
+                background: Palette.hover; border-radius: 7px;
+                for label[i] in root.choices : Rectangle {
+                    x: 3px + i * self.width; height: parent.height - 6px; width: (parent.width - 6px) / root.choices.length;
+                    background: root.chosen == i ? Palette.active : over.has-hover ? Palette.surface : transparent;
+                    opacity: root.chosen == i || over.has-hover ? 1 : 0.86;
+                    border-radius: 5px; accessible-role: button; accessible-label: label;
+                    accessible-action-default=>{root.select-choice(i);}
+                    Text {text: label; color: root.chosen == i ? Palette.accent : Palette.muted; font-weight: root.chosen == i ? 600 : 400; font-size: 13px;}
+                    over := TouchArea {mouse-cursor: pointer; clicked=>{root.select-choice(i);}}
+                }
+            }
+            Text {x: 20px; y: 92px; width: parent.width - 40px; overflow: elide;
+                text: (root.needs-key ? root.url : "翻译服务 · " + root.url) +
+                    (root.verified && model-id.value == root.model && key.value == "" ? "  ·  本次调用成功" : "  ·  未验证连接");
+                font-size: 12px; color: Palette.muted;}
+            model-id := Field {
+                visible: root.needs-key; x: 20px; y: 118px; width: parent.width - 40px;
+                label: root.cloud ? "APP ID" : "模型名称";
+                hint: root.cloud ? "百度翻译开放平台的 APP ID" : "模型 ID";
+                edited=>{root.disarm(); key.value = "";}
+                accept-input=>{key.activate();}
+            }
+            key := Field {
+                visible: root.needs-key; x: 20px; y: 162px; width: parent.width - 40px;
+                label: root.cloud ? "密钥" : "API Key"; secret: true;
+                hint: root.can-remove ? "留空保留已保存的密钥" : Platform.os == OperatingSystemType.macos ? "保存在登录钥匙串" : "保存在 Windows 凭据管理器";
+                edited=>{root.disarm();}
+                accept-input=>{root.submit();}
+            }
+            Text {x: 20px; y: parent.height - 89px; width: parent.width - 40px; height: 32px; wrap: word-wrap; vertical-alignment: center;
+                text: root.confirm-switch ? "保存将清空当前对话，未发送的草稿会保留。" :
+                    root.confirm-remove && root.has-chat && root.model == root.active-model ? "删除当前模型的密钥将清空对话，未发送的草稿会保留。" :
+                    root.error != "" ? root.error : !root.needs-key ? "网页翻译无需密钥，服务可能限流或停用。" :
+                    root.saved && root.model != model-id.value ? (Platform.os == OperatingSystemType.macos ? "更换后需填写对应密钥，原密钥仍保存在登录钥匙串。" : "更换后需填写对应密钥，原密钥仍保存在 Windows 凭据管理器。") :
+                    "密钥仅供所选服务使用，按服务商规则计费。";
+                color: root.error != "" || root.confirm-switch || root.confirm-remove ? Palette.accent : Palette.muted; font-size: 12px;}
+            Rectangle { y: parent.height - 56px; height: 1px; background: Palette.edge; }
+            if root.can-remove : Action { remove: true;
+                x: 20px; y: parent.height - 46px; width: 141px;
+                label: root.confirm-remove ? "确认删除已存密钥" : "删除已存密钥";
+                focused: nav.has-focus && root.nav-index == 3;
+                choose=>{root.remove-key();}
+            }
+            Action {x: parent.width - 170px; y: parent.height - 43px; height: 30px; dialog: true; label: "取消";
+                focused: nav.has-focus && root.nav-index == 4; choose=>{root.cancel();}}
+            Action {x: parent.width - 90px; y: parent.height - 43px; height: 30px; label: root.confirm-switch ? "确认保存" : "保存"; primary: true;
+                focused: nav.has-focus && root.nav-index == 5; choose=>{root.submit();}}
+        }
+    }
+}

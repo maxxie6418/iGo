@@ -1,0 +1,86 @@
+import { Action, SheetSurface, CloseButton } from "v2.slint";
+import { Palette, Metrics } from "shared.slint";
+
+// A separate surface stays above the native text editor without modifying the note.
+export component ReminderSheet inherits Window {
+    icon: @image-url("icons/planet.svg");
+    in property <bool> alert;
+    in property <bool> existing;
+    in property <bool> due;
+    in property <bool> evening;
+    in property <string> excerpt;
+    in property <string> current;
+    in-out property <string> error;
+    in-out property <string> deadline;
+    callback action(string);
+    title: "iGo · 便签提醒";
+    no-frame: true; always-on-top: true;
+    width: alert ? 304px : 300px;
+    height: alert ? (summary.preferred-height > 25px ? 143px : 121px) : existing ? 220px : 195px;
+    default-font-family: Metrics.ui-font; default-font-size: 13px;
+    background: transparent;
+    forward-focus: nav;
+    SheetSurface {
+        native-clip: Platform.os == OperatingSystemType.windows;
+        Image { x: 16px; y: 17px; width: 16px; height: 16px; source: @image-url("icons/clock.svg"); colorize: Palette.accent; }
+        Text { x: 38px; y: 13px; height: 23px; font-weight: 600; vertical-alignment: center; color: Palette.ink;
+            text: root.alert ? "便签提醒" : root.due ? "提醒已到时" : root.existing ? "管理提醒" : "提醒我";
+        }
+        CloseButton { x: parent.width - 36px; y: 13px;
+            label: root.alert ? "收起通知" : "取消"; choose => { root.action("dismiss"); }
+        }
+        summary := Text { vertical-alignment: center;
+            x: root.alert ? 17px : 16px; y: root.alert ? 41px : 40px;
+            width: parent.width - self.x * 2; height: root.alert ? parent.height - 98px : 20px;
+            color: root.error != "" ? Palette.pin-red : !root.alert ? Palette.muted : jump.has-hover ? Palette.accent : Palette.text;
+            font-size: root.alert ? 15px : 13px;
+            wrap: root.alert ? word-wrap : no-wrap; overflow: elide;
+            text: root.error != "" ? root.error : root.excerpt;
+        }
+        jump := TouchArea { x: 13px; y: 41px; width: parent.width - 26px; height: summary.height;
+            enabled: root.alert; mouse-cursor: pointer; clicked => { root.action("open"); } }
+        if root.alert : Rectangle {
+            x: 13px; y: parent.height - 45px; width: 278px; height: 32px;
+            Action { soft: true; x: 0; width: 136px; label: "延后 5 分钟"; choose => { root.action("5"); } }
+            Action { soft: true; x: 142px; width: 136px; label: "关闭提醒"; primary: true; choose => { root.action("remove"); } }
+        }
+        if !root.alert : Rectangle {
+            x: 13px; width: 274px; y: 71px; height: parent.height - self.y;
+            if root.existing : Text { x: 3px; y: 0; width: 268px; height: 19px; text: root.current; vertical-alignment: center; color: Palette.accent; overflow: elide; }
+            for label[i] in ["5 分钟","15 分钟","30 分钟"] : Action { soft: true;
+                x: i * 93px; y: root.existing ? 27px : 0px; width: 88px;
+                label: (root.existing ? "延后 " : "") + label;
+                choose => { root.action(i == 0 ? "5" : i == 1 ? "15" : "30"); }
+            }
+            if !root.existing : Action { soft: true; x: 0; y: 37px; width: 88px; label: "1 小时"; choose => { root.action("60"); } }
+            if !root.existing : Action { soft: true; x: 93px; y: 37px; width: 181px; label: "今天 18:00"; enabled: root.evening; choose => { root.action("evening"); } }
+            Rectangle {
+                x: 0; y: root.existing ? 69px : 79px; width: 216px; height: 32px;
+                border-width: 1px; border-color: root.error != "" ? Palette.pin-red : date.has-focus ? Palette.ring : Palette.outline; border-radius: 7px;
+                date := TextInput {
+                    x: 7px; width: parent.width - 14px; height: parent.height; single-line: true;
+                    text <=> root.deadline; color: Palette.ink; vertical-alignment: center;
+                    accessible-label: "本地日期和时间"; selection-background-color: Palette.accent; selection-foreground-color: Palette.panel;
+                    edited => { root.error = ""; }
+                    accepted => { root.action("save"); }
+                    key-pressed(event) => {
+                        if event.text == Key.Escape { root.action("dismiss"); return accept; }
+                        return reject;
+                    }
+                }
+            }
+            Action { soft: true;
+                x: 222px; y: root.existing ? 69px : 79px; width: 52px; primary: true;
+                label: root.existing ? "改时" : "设置"; choose => { root.action("save"); }
+            }
+            if root.existing : Action { soft: true; x: 0; y: 109px; width: 274px; remove: true; label: "关闭提醒"; choose => { root.action("remove"); } }
+        }
+    }
+    nav := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {root.action("dismiss"); return accept;}
+            if event.text == Key.Return && !event.repeat {root.action(root.alert ? "open" : "save"); return accept;}
+            return reject;
+        }
+    }
+}

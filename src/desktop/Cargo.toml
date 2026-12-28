@@ -1,0 +1,68 @@
+[package]
+name = "igo-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "iGo"
+path = "src/main.rs"
+
+[dependencies]
+igo-core = { path = "../core" }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "unstable-winit-030", "renderer-skia-software", "raw-window-handle-06"] }
+raw-window-handle = "=0.6.2"
+arboard = { version = "=3.7.0", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Networking_WinHttp", "Win32_Security_Credentials", "Win32_Security_Cryptography",
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Security", "Win32_System_Threading",
+    "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell",
+    "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Environment", "Win32_Storage_FileSystem", "Win32_System_Time",
+    "Win32_System_WindowsProgramming", "Win32_UI_HiDpi", "Win32_System_Com", "Win32_System_Registry"
+] }
+# The COM effect implementation uses the same windows-core as windows.
+windows-core = "=0.62.2"
+windows = { version = "=0.62.2", features = [
+    "Graphics_Effects", "Win32_System_WinRT_Graphics_Direct2D", "Win32_Graphics_Direct2D",
+    "System", "UI_Composition_Desktop", "Win32_System_WinRT_Composition",
+    "Foundation", "Media_Control", "Storage_Streams", "Graphics_Imaging", "Win32_System_WinRT",
+    "Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell",
+    "Win32_UI_Controls_RichEdit", "Win32_UI_Shell_Common", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"
+] }
+
+[dev-dependencies]
+i-slint-core = { version = "=1.19.1", default-features = false }
+
+[[test]]
+name = "desktop"
+harness = false
+
+# macOS only. Reuse Slint's native bindings, image codecs and system libraries.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "=0.2.192"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+objc2 = "=0.6.5"
+block2 = "=0.6.2"
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = [
+    "std", "objc2", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"
+] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+    "objc2-core-foundation", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSCell",
+    "std", "NSApplication", "NSAccessibility", "NSColor", "NSEvent", "NSResponder",
+    "NSScreen", "NSView", "NSWindow", "NSWorkspace", "objc2-quartz-core",
+    "libc", "NSAlert", "NSRunningApplication", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSImage",
+    "NSImageRep", "NSGraphicsContext", "objc2-core-graphics",
+    "NSAppearance", "NSAttributedString", "NSFont", "NSFontManager", "NSParagraphStyle",
+    "NSPasteboard", "NSScrollView", "NSText", "NSTextContainer", "NSTextInputClient",
+    "NSTextStorage", "NSTextView", "NSStringDrawing", "NSTextInputContext", "NSBitmapImageRep"
+] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std", "NSArray", "NSGeometry", "NSNotification", "NSOperation", "NSString", "block2",
+    "NSLocale", "NSURL", "NSFileManager", "NSPathUtilities", "NSBundle", "NSDictionary", "NSData", "NSPropertyList"
+] }
+security-framework = "=3.7.0"
+curl = { version = "=0.4.49", default-features = false }

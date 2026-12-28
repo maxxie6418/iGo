@@ -1,0 +1,751 @@
+use super::{Page, State};
+use crate::{App, platform::window};
+use igo_core::AppKind;
+use slint::{ComponentHandle, Model, ModelRc, VecModel, platform::Key};
+
+pub(super) fn menu_items(ops: Vec<(&str, &str)>) -> ModelRc<crate::MenuItem> {
+    ModelRc::new(VecModel::from(
+        ops.into_iter()
+            .map(|(id, label)| crate::MenuItem {
+                id: id.into(),
+                label: label.into(),
+            })
+            .collect::<Vec<_>>(),
+    ))
+}
+
+fn menu_shortcut(
+    ops: &[&str],
+    ch: char,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    copy: bool,
+) -> Option<i32> {
+    let action = match (ctrl, shift, alt, ch.to_ascii_lowercase()) {
+        (true, true, false, 'e') => "locate",
+        (true, false, false, 'c') if copy => "copy",
+        _ => return None,
+    };
+    ops.iter().position(|&op| op == action).map(|i| i as i32)
+}
+
+impl State {
+    pub fn dismiss(&mut self, ui: &App) {
+        self.menu_ops.clear();
+        self.menu_target.clear();
+        ui.set_menu("".into());
+        ui.set_actions(ModelRc::default());
+    }
+    fn menu(&mut self, ui: &App, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        // Esc dismisses the menu. An immediate Enter must act on the row
+        // the user just inspected, never a previously highlighted result.
+        let Some(index) = ui.get_rows().iter().position(|row| row.id == id) else {
+            return;
+        };
+        if self.selected(ui).as_deref() != Some(id) {
+            ui.set_selected(index as i32);
+        }
+        self.lost_selection = false;
+        let star = self.prefs.usage.favorites.iter().any(|x| x == id);
+        let mut ops = vec![];
+        let folder = self.folders.label(id);
+        let title = if let Some(label) = folder {
+            ops.extend([
+                ("open", "打开文件夹"),
+                ("copy", "复制路径"),
+                ("folder-rename", "修改显示名"),
+                ("folder-replace", "重新选择文件夹"),
+            ]);
+            label
+        } else if let Some(entry) = self.apps.get(id) {
+            ops.push(("open", "打开"));
+            #[cfg(target_os = "macos")]
+            if entry.kind == AppKind::Bundle {
+                ops.push(("locate", "在访达中显示"));
+                ops.push(("copy", "复制应用路径"));
+            }
+            if entry.kind == AppKind::Shortcut {
+                ops.push(("locate", "打开所在位置"));
+                ops.push(("copy", "复制快捷方式路径"));
+            }
+            entry.name.as_str()
+        } else if star {
+            "入口已失效"
+        } else {
+            return;
+        };
+        ops.push((
+            "star",
+            if star || folder.is_some() {
+                "移出收藏"
+            } else {
+                "添加到收藏"
+            },
+        ));
+        // In the app menu the favorite action follows Open. Folder bookmarks
+        // keep their existing rename/replace order.
+        if folder.is_none() && ops.len() > 2 {
+            ops[1..].rotate_right(1);
+        }
+        self.menu_target = id.to_owned();
+        self.menu_ops = ops.iter().map(|p| p.0).collect();
+        ui.set_menu_index(0);
+        ui.set_menu(title.into());
+        ui.set_actions(menu_items(ops));
+    }
+    fn choose(&mut self, ui: &App, i: i32) {
+        if let Some(op) = self.menu_ops.get(i as usize).copied() {
+            let id = self.menu_target.clone();
+            self.dismiss(ui);
+            self.action(ui, op, &id);
+        }
+    }
+    pub fn action(&mut self, ui: &App, action: &str, id: &str) {
+        // A pointer action leaves the F6 toolbar. Otherwise Enter or Esc
+        // can be consumed by its old mode before the item menu sees it.
+        ui.set_tool_focus(-1);
+        self.auto_hide = false;
+        if !ui.get_binding_title().is_empty() {
+            if action == "binding" {
+                self.binding_action(ui, id)
+            }
+            return;
+        }
+        if self.detail.is_some() {
+            if action == "detail" {
+                ui.set_detail_navigating(false);
+                self.detail_action(ui, id);
+            }
+            return;
+        }
+        if action == "note-error" {
+            self.toast(ui, id);
+            return;
+        }
+        if action == "format" {
+            self.note_format(ui, id);
+            return;
+        }
+        if self.page == Page::Note || ui.get_collapsed() {
+            return;
+        }
+        if self.folder_action(ui, action, id) {
+            return;
+        }
+        if self.page == Page::Files && action != "choose" {
+            self.act_on_file(ui, action, id);
+            ui.invoke_activate();
+            return;
+        }
+        if self.page == Page::AddFavorite && matches!(action, "open" | "star" | "menu" | "locate") {
+            if matches!(action, "open" | "star")
+                && self.apps.get(id).is_some()
+                && !self.prefs.usage.favorites.iter().any(|f| f == id)
+            {
+                self.prefs.usage.toggle_favorite(id);
+                self.folders.reconcile(&self.prefs.usage.favorites);
+                self.persist();
+                self.finish_adding(ui);
+                self.toast(ui, "已添加到收藏");
+            }
+            return;
+        }
+        match action {
+            "menu" => self.menu(ui, id),
+            "choose" => {
+                if let Ok(i) = id.parse() {
+                    self.choose(ui, i)
+                }
+            }
+            "category" => {
+                self.category = id.parse::<i32>().unwrap_or_default().clamp(0, 4);
+                ui.set_query("".into());
+                self.render(ui, false);
+            }
+            "option" => self.option(ui, id),
+            "open" if id.is_empty() => self.command(ui, "add-favorite"),
+            "star" if !id.is_empty() => {
+                if self.apps.get(id).is_none()
+                    && !self.prefs.usage.favorites.iter().any(|x| x == id)
+                {
+                    return;
+                }
+                let added = self.prefs.usage.toggle_favorite(id);
+                self.folders.reconcile(&self.prefs.usage.favorites);
+                if !added {
+                    self.persist_folders();
+                }
+                self.persist();
+                self.render(ui, true);
+                self.toast(
+                    ui,
+                    if added {
+                        "已添加到收藏"
+                    } else {
+                        "已移出收藏"
+                    },
+                );
+            }
+            "open" | "locate" => {
+                if self.executing {
+                    return;
+                }
+                let Some(entry) = self.apps.get(id) else {
+                    self.toast(ui, "入口已失效，可刷新目录或移出收藏");
+                    return;
+                };
+                self.executing = true;
+                self.auto_hide = true;
+                self.jobs.execute(entry.clone(), action == "locate");
+                ui.set_status("正在打开…".into());
+            }
+            "copy" => {
+                if let Some(entry) = self.apps.get(id) {
+                    let ok = arboard::Clipboard::new()
+                        .and_then(|mut c| c.set_text(&entry.source))
+                        .is_ok();
+                    self.toast(
+                        ui,
+                        if ok {
+                            if cfg!(target_os = "macos") {
+                                "已复制应用路径"
+                            } else {
+                                "已复制快捷方式路径"
+                            }
+                        } else {
+                            "剪贴板暂时不可用"
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+        ui.invoke_activate();
+    }
+
+    pub(super) fn place_window(&self, ui: &App) {
+        let ((x, y), display) = self.placement.unwrap_or((
+            crate::storage::DEFAULT_POSITION,
+            window::DisplayAnchor::default(),
+        ));
+        window::place_on(ui, Some(display), x, y);
+    }
+
+    fn move_grip(&mut self, ui: &App) {
+        if let Some(grip) = self.drag
+            && let Some(placement) = window::drag(ui, grip)
+        {
+            self.placement = Some(placement);
+        }
+    }
+
+    pub fn command(&mut self, ui: &App, name: &str) {
+        if let Some(op) = name.strip_prefix("alarm:") {
+            self.reminder_action(ui, op);
+            return;
+        }
+        if name.starts_with("desk-") || name == "note-detach" {
+            self.desk_command(ui, name);
+            return;
+        }
+        if ui.get_detached() && matches!(name, "note-changed" | "note-selection" | "note-save") {
+            match name {
+                "note-changed" => self.note_changed(ui),
+                "note-selection" => self.note_selection(ui),
+                _ => self.save_note(ui),
+            }
+            return;
+        }
+        if !ui.window().is_visible()
+            && !matches!(
+                name,
+                "show" | "toggle" | "settings" | "quit" | "receive" | "expire-hidden"
+            )
+        {
+            return;
+        }
+        if !name.starts_with("media-cancel")
+            && !matches!(
+                name,
+                "receive"
+                    | "animate-height"
+                    | "note-layout"
+                    | "note-selection"
+                    | "note-save"
+                    | "frame"
+                    | "scale"
+                    | "scroll"
+                    | "deactivate"
+                    | "check-blur"
+                    | "expire-hidden"
+            )
+        {
+            self.auto_hide = false;
+        }
+        match name {
+            "receive" => self.receive(ui),
+            "browse" if !ui.get_composing() => self.browse(ui),
+            "web" => self.web(ui),
+            "pin-save" if ui.get_pin_writing() => self.add_line(ui, &ui.get_query(), true),
+            "unpin" => self.unpin(ui),
+            "first-reminder" => self.first_reminder(ui),
+            "reveal-pin" => {
+                if let Some(id) = self.marks.data.pin.clone() {
+                    self.reveal_paragraph(ui, &id)
+                }
+            }
+            "note" => self.switch(ui, Page::Note),
+            "note-next" if self.page == Page::Note => self.next_mode(ui),
+            "note-changed" => self.note_changed(ui),
+            "note-selection" => self.note_selection(ui),
+            "note-save" => self.save_note(ui),
+            "note-layout" => self.show_note(ui, false),
+            "note-focus" => self.show_note(ui, true),
+            "note-tools" if self.page == Page::Note && self.mode_pages().count() > 1 => {
+                self.command(ui, "focus-mode");
+                self.show_note(ui, false);
+                ui.invoke_activate();
+            }
+            "animate-height" => window::resize(ui, ui.get_drawn(), true),
+            "media-error" => self.toast(ui, "媒体控制不可用，请检查播放器和系统权限"),
+            name if name.starts_with("media-") => self.media.command(name),
+            "preview" if self.page == Page::Files => self.toggle_preview(ui),
+            "cancel-service" => self.close_service(ui),
+            "composition" if self.page == Page::Translation => self.prepare_translation(ui, false),
+            "lookup"
+                if self.page == Page::Translation
+                    && (self.language.provider == crate::storage::Provider::Local
+                        || ui.global::<crate::Translation>().get_status() == "scheduled") =>
+            {
+                self.run_translation(ui)
+            }
+            #[cfg(target_os = "macos")]
+            "native-hide" => self.hide(ui),
+            "deactivate" => self.schedule_blur(ui),
+            "check-blur" => self.check_blur(ui),
+            "expire-hidden" => self.expire_hidden(ui),
+            "toggle" if ui.window().is_visible() && window::foreground(ui) => self.hide(ui),
+            "toggle" | "show" if ui.window().is_visible() => window::focus(ui),
+            "toggle" | "show" => self.show(ui),
+            "quit" => {
+                let _ = slint::quit_event_loop();
+            }
+            "settings" => {
+                if !ui.window().is_visible() {
+                    self.show(ui);
+                }
+                if self.page != Page::Settings {
+                    self.change(ui, Page::Settings);
+                }
+                window::focus(ui);
+            }
+            "focus-mode" => {
+                if ui.get_minimal() {
+                    self.browse(ui);
+                }
+                ui.set_tool_focus(
+                    ui.get_modes()
+                        .iter()
+                        .position(|m| m == ui.get_mode())
+                        .unwrap_or_default() as i32,
+                );
+            }
+            "back" => self.back(ui),
+            "clear" => {
+                ui.set_query("".into());
+                ui.set_editing(false);
+                self.files.pending_slash = false;
+                if self.page == Page::Files {
+                    self.files.folders = false;
+                }
+                self.render(ui, false);
+                ui.invoke_activate();
+            }
+            "all" if self.panel.apps => self.change(ui, Page::All),
+            "scope" if self.page == Page::Files => {
+                self.change(ui, Page::Settings);
+                self.category = 3;
+                self.settings_rows(ui);
+                self.open_detail(ui, "files");
+            }
+            "files" => self.switch(ui, Page::Files),
+            "apps" => self.switch(ui, Page::Home),
+            "translation" => self.switch(ui, Page::Translation),
+            "chat" => self.switch(ui, Page::Chat),
+            "refresh" if matches!(self.page, Page::Chat | Page::Translation) => {}
+            "refresh" if self.page == Page::Files => self.files.refresh(),
+            "favorites" if self.panel.apps => self.change(ui, Page::Favorites),
+            "add-favorite"
+                if self.panel.apps
+                    && !ui.get_composing()
+                    && matches!(self.page, Page::Home | Page::Favorites) =>
+            {
+                self.add_origin = (self.page == Page::Favorites).then(|| self.reading_position(ui));
+                self.change(ui, Page::AddFavorite);
+            }
+            "refresh" => {
+                self.refresh(false);
+                self.render(ui, true);
+            }
+            "dismiss" => self.dismiss(ui),
+            "scroll" => self.update_icons(ui),
+            "scale" => {
+                self.icons.clear();
+                if self.drag.is_some() {
+                    self.move_grip(ui);
+                } else {
+                    self.place_window(ui);
+                }
+                self.update_icons(ui);
+                window::resize(ui, ui.get_desired(), true);
+                self.show_note(ui, false);
+            }
+            "frame" => {
+                window::resize(ui, ui.get_desired(), true);
+                self.bind_layout(ui);
+                self.show_note(ui, false);
+                self.resident.watch_activation(ui);
+            }
+            "edit" if self.page == Page::Note => Self::input_state(ui),
+            "edit" => {
+                self.dismiss(ui);
+                self.prefix(ui);
+                self.render(ui, false);
+            }
+            "drag-start" => self.drag = window::grip(ui),
+            "drag" if self.drag.is_some() => {
+                self.move_grip(ui);
+                window::resize(ui, ui.get_desired(), false);
+            }
+            "drag-end" => self.drag = None,
+            _ => {}
+        }
+    }
+    pub fn key(
+        &mut self,
+        ui: &App,
+        text: &str,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        repeat: bool,
+    ) -> bool {
+        let mut chars = text.chars();
+        let Some(ch) = chars.next() else { return false };
+        if chars.next().is_some() || ui.get_composing() {
+            return false;
+        }
+        if !repeat {
+            self.auto_hide = false;
+            self.backspace_return = false;
+        }
+        if self.detail.is_some() {
+            self.detail_key(ui, ch, shift, repeat);
+            return true;
+        }
+        if !ui.get_binding_title().is_empty() {
+            if !repeat {
+                self.capture_binding(ui, ch, ctrl, shift, alt);
+            }
+            return true;
+        }
+        let binding = super::shortcuts::chord(ch, ctrl, shift, alt)
+            .and_then(|s| self.v2.keys.iter().position(|key| *key == s));
+        if ui.get_media_focus() {
+            ui.set_media_focus(false);
+            if ch == char::from(Key::Escape) {
+                return true;
+            }
+            if ui.get_media().active && (ch == ' ' || ch == char::from(Key::Return)) {
+                if !repeat {
+                    self.media.command(if ui.get_media().playing {
+                        "media-pause"
+                    } else {
+                        "media-play"
+                    });
+                }
+                return true;
+            }
+        }
+        let is = |key: Key| ch == char::from(key);
+        #[cfg(target_os = "macos")]
+        if ctrl && ch.eq_ignore_ascii_case(&'w') {
+            self.hide(ui);
+            return true;
+        }
+        if ctrl && ch.eq_ignore_ascii_case(&'q') {
+            self.command(ui, "quit");
+            return true;
+        }
+        if ui.get_pin_writing() && is(Key::Return) {
+            if !repeat && !ctrl && !shift && !alt {
+                self.add_line(ui, &ui.get_query(), true);
+            }
+            return true;
+        }
+        if binding == Some(5) {
+            if !repeat {
+                self.web(ui);
+            }
+            return true;
+        }
+        if !self.menu_target.is_empty() {
+            let n = self.menu_ops.len() as i32;
+            let i = ui.get_menu_index();
+            if let Some(index) = menu_shortcut(
+                &self.menu_ops,
+                ch,
+                ctrl,
+                shift,
+                alt,
+                self.page == Page::Files && ui.get_anchor() == ui.get_cursor(),
+            ) {
+                if !repeat {
+                    self.choose(ui, index);
+                }
+                return true;
+            }
+            if is(Key::DownArrow) {
+                ui.set_menu_index((i + 1) % n)
+            } else if is(Key::UpArrow) {
+                ui.set_menu_index((i + n - 1) % n)
+            } else if is(Key::Return) && !repeat {
+                self.choose(ui, i)
+            } else if is(Key::Escape) || is(Key::Tab) {
+                self.dismiss(ui)
+            }
+            return true;
+        }
+        if self.inspect_key(ui, ch, repeat)
+            || (ui.get_settings() && self.settings_key(ui, ch, ctrl, shift, alt, repeat))
+        {
+            return true;
+        }
+        if is(Key::Escape) {
+            if !repeat {
+                if self.page == Page::Note && !ui.get_query().is_empty() {
+                    self.replace_input(ui, "");
+                } else {
+                    self.back(ui)
+                }
+            }
+            return true;
+        }
+        if !ui.get_settings() && binding == Some(3) && ui.get_modes().row_count() > 1 {
+            if !repeat {
+                self.command(ui, "focus-mode");
+            }
+            return true;
+        }
+        if !ui.get_settings() && binding == Some(4) && ui.get_media().active {
+            if !repeat {
+                ui.set_media_focus(true);
+            }
+            return true;
+        }
+        if binding == Some(0) || (ctrl && ch == ',') {
+            if !repeat {
+                if ui.get_settings() {
+                    self.back(ui)
+                } else {
+                    self.command(ui, "settings")
+                }
+            }
+            return true;
+        }
+        if binding == Some(1) {
+            if !repeat {
+                self.command(ui, "refresh");
+            }
+            return true;
+        }
+        if binding == Some(2) {
+            if !repeat && !ui.get_settings() {
+                self.next_mode(ui);
+            }
+            return true;
+        }
+        if self.page == Page::Note {
+            if is(Key::Return) {
+                let query = ui.get_query();
+                if !repeat && !ctrl && !alt && !shift && !query.trim().is_empty() {
+                    self.add_line(ui, &query, false);
+                }
+                return true;
+            }
+            if is(Key::DownArrow) && !ctrl && !alt && !shift {
+                self.show_note(ui, true);
+                return true;
+            }
+            return false;
+        }
+        if ui.get_collapsed() {
+            if is(Key::DownArrow) && !ctrl && !alt && !shift {
+                if !repeat {
+                    self.browse(ui);
+                }
+                return true;
+            }
+            if ctrl && ch.eq_ignore_ascii_case(&'d') {
+                if !repeat {
+                    self.command(ui, "add-favorite");
+                }
+                return true;
+            }
+            return is(Key::Return);
+        }
+        if self.backspace_return && repeat && is(Key::Backspace) {
+            return true;
+        }
+        if self.panel.apps
+            && matches!(self.page, Page::Files | Page::Translation | Page::Chat)
+            && !ctrl
+            && !alt
+            && !shift
+            && is(Key::Backspace)
+        {
+            if !repeat {
+                self.backspace_return = true;
+                self.switch(ui, Page::Home);
+            }
+            return true;
+        }
+        if matches!(self.page, Page::Translation | Page::Chat) {
+            return self.language_key(ui, ch, ctrl, shift, repeat);
+        }
+        if ctrl && is(Key::Return) && matches!(self.page, Page::Home | Page::All | Page::Favorites)
+        {
+            if !repeat && self.enabled(Page::Translation) && !ui.get_query().trim().is_empty() {
+                self.switch(ui, Page::Translation);
+                if self.prefs.tools.local {
+                    self.language.provider = crate::storage::Provider::Local;
+                    self.prepare_translation(ui, true);
+                }
+            }
+            return true;
+        }
+        if ui.get_settings() {
+            return false;
+        }
+        if ui.get_adding() && ctrl && ch.eq_ignore_ascii_case(&'o') {
+            if !repeat {
+                self.action(ui, "folder-pick", "");
+            }
+            return true;
+        }
+        if self.page == Page::Files
+            && binding == Some(6)
+            && ui.global::<crate::Preview>().get_enabled()
+        {
+            if !repeat {
+                self.toggle_preview(ui);
+            }
+            return true;
+        }
+        if self.page == Page::Files && ctrl && shift && ch.eq_ignore_ascii_case(&'s') {
+            if !repeat {
+                self.command(ui, "scope");
+            }
+            return true;
+        }
+        if alt
+            && !ctrl
+            && !shift
+            && (is(Key::LeftArrow) || is(Key::RightArrow))
+            && (ui.get_home() || ui.get_managing())
+        {
+            if let Some(id) = self.selected(ui)
+                && (ui.get_selected() >= ui.get_first_count() || ui.get_managing())
+            {
+                self.reorder(ui, &id, if is(Key::LeftArrow) { -1 } else { 1 });
+            }
+            return true;
+        }
+        if !ui.get_home() && !ctrl && !alt && !shift && (is(Key::PageDown) || is(Key::PageUp)) {
+            self.page_results(ui, is(Key::PageDown));
+            return true;
+        }
+        if is(Key::DownArrow) || is(Key::UpArrow) {
+            self.navigate(
+                ui,
+                if is(Key::DownArrow) { 1 } else { -1 } * ui.get_result_columns(),
+            );
+            return true;
+        }
+        if ui.get_result_columns() > 1 && (is(Key::LeftArrow) || is(Key::RightArrow)) {
+            self.navigate(ui, if is(Key::LeftArrow) { -1 } else { 1 });
+            return true;
+        }
+        if is(Key::Return) {
+            if !repeat && let Some(id) = self.selected(ui) {
+                self.action(ui, "open", &id)
+            }
+            return true;
+        }
+        if ui.get_home()
+            && self.prefs.numbers
+            && !ctrl
+            && !alt
+            && !shift
+            && ('1'..='9').contains(&ch)
+            && let Some(row) = ui.get_rows().row_data((ch as u8 - b'1') as usize)
+            && !row.id.is_empty()
+        {
+            if !repeat {
+                self.action(ui, "open", &row.id)
+            }
+            return true;
+        }
+        let op = if (shift && is(Key::F10)) || is(Key::Menu) {
+            "menu"
+        } else if self.page == Page::Files
+            && ctrl
+            && ch.eq_ignore_ascii_case(&'c')
+            && ui.get_anchor() == ui.get_cursor()
+        {
+            "copy"
+        } else if ctrl && shift && ch.eq_ignore_ascii_case(&'e') {
+            "locate"
+        } else if ctrl && ch.eq_ignore_ascii_case(&'d') {
+            if (ui.get_home()
+                && (ui.get_starter() || self.selected(ui).is_some_and(|id| id.is_empty())))
+                || (self.page == Page::Favorites
+                    && ui.get_query().is_empty()
+                    && ui.get_rows().row_count() == 0)
+            {
+                if !repeat {
+                    self.command(ui, "add-favorite");
+                }
+                return true;
+            }
+            "star"
+        } else {
+            return false;
+        };
+        if !repeat && let Some(id) = self.selected(ui) {
+            self.action(ui, op, &id);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::menu_shortcut;
+    #[test]
+    fn menu_keys_resolve_available_actions_and_respect_text_selection() {
+        let ops = ["open", "star", "locate", "copy"];
+        assert_eq!(menu_shortcut(&ops, 'E', true, true, false, false), Some(2));
+        assert_eq!(menu_shortcut(&ops, 'c', true, false, false, true), Some(3));
+        assert_eq!(menu_shortcut(&ops, 'c', true, false, false, false), None);
+        assert_eq!(menu_shortcut(&ops, 'c', true, false, true, true), None);
+        assert_eq!(
+            menu_shortcut(&ops[..2], 'e', true, true, false, false),
+            None
+        );
+    }
+}

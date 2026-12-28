@@ -1,0 +1,131 @@
+// V2 primitives. All dimensions are logical pixels. Keep business actions in callers.
+import { Palette, Metrics, IconButton } from "shared.slint";
+
+export component DialogSurface inherits Rectangle {
+    width: 492px; height: 296px;
+    background: Palette.overlay; border-radius: 11px;
+    border-color: Palette.frost-line; border-width: Palette.frost ? 1px : 0px;
+    drop-shadow-blur: Palette.frost ? (Palette.dark ? 14px : 13px) : 24px;
+    drop-shadow-offset-y: Palette.frost ? 5px : 8px;
+    drop-shadow-color: Palette.frost ? Palette.frost-depth : Palette.dialog-shadow;
+    @children
+}
+
+export component SheetSurface inherits Rectangle {
+    // On Windows the composition layer paints both glass and rim.
+    in property <bool> native-clip;
+    private property <bool> native-glass: native-clip && Palette.frost;
+    background: native-glass ? transparent : Palette.frost ? Palette.frost-fill : Palette.panel;
+    border-radius: native-clip ? 0px : Metrics.sheet-radius;
+    if !native-glass : Rectangle {
+        border-radius: Metrics.sheet-radius;
+        border-width: 1px; border-color: Palette.frost ? Palette.frost-line : Palette.edge;
+    }
+    @children
+}
+
+export component CloseButton inherits IconButton {
+    width: 23px; height: 23px; glyph: 14px;
+    art: @image-url("icons/x.svg");
+}
+
+export component SwitchMark inherits Rectangle {
+    in property <bool> checked;
+    width: 36px; height: 21px; border-radius: 10.5px;
+    background: root.checked ? Palette.solid : Palette.outline;
+    Rectangle { x: root.checked ? 18px : 3px; width: 15px; height: 15px; border-radius: 7.5px; drop-shadow-offset-y: 1px; drop-shadow-blur: 2px; drop-shadow-color: #0001; background: Palette.on-primary; }
+}
+
+export component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> focused;
+    in property <bool> soft;
+    in property <bool> dialog;
+    width: 70px;
+    in property <bool> remove;
+    in property <bool> enabled: true;
+    callback choose();
+    accessible-role: button; accessible-label: root.label;
+    accessible-action-default => { if root.enabled { root.choose(); } }
+    opacity: enabled ? 1 : 0.45; height: remove ? 30px : Metrics.action-height; border-radius: 7px;
+    background: remove ? (hit.has-hover || focused ? Palette.pin-red.with-alpha(0.09) : transparent)
+        : primary ? (soft ? (focused || hit.has-hover ? Palette.pressed : Palette.light) : focused ? Palette.primary-down : hit.has-hover ? Palette.primary-hover : Palette.solid)
+        : focused || hit.has-hover ? Palette.light : root.dialog ? Palette.dialog-button : Palette.surface;
+    Text {
+        text: root.label; color: root.remove ? Palette.pin-red : root.primary && !root.soft ? Palette.on-primary : root.primary || root.focused || hit.has-hover ? Palette.accent : Palette.text;
+        font-weight: root.primary && root.soft ? 600 : 400;
+        font-size: Metrics.small-type; horizontal-alignment: center; vertical-alignment: center;
+    }
+    hit := TouchArea {enabled: root.enabled; mouse-cursor: pointer; clicked => { root.choose(); }}
+}
+
+export component DialogFooter inherits Rectangle {
+    in property <string> error;
+    in property <bool> resettable;
+    in property <bool> cancel-focused;
+    in property <bool> save-focused;
+    callback choose(string);
+    height: 56px;
+    Rectangle { y: 0; height: 1px; background: Palette.edge; }
+    if root.resettable : Rectangle {
+        x: 20px; width: 64px; height: 30px; border-radius: 6px;
+        accessible-role: button; accessible-label: "恢复默认";
+        accessible-action-default => {root.choose("reset");}
+        background: hit.has-hover ? Palette.hover : transparent;
+        Text { text: "恢复默认"; color: Palette.accent; font-size: 13px; }
+        hit := TouchArea { mouse-cursor: pointer; clicked=>{root.choose("reset");} }
+    }
+    Text { x: root.resettable ? 94px : 20px; width: parent.width - self.x - 180px;
+        text: root.error; color: Palette.pin-red; font-size: 12px; wrap: word-wrap; overflow: elide; }
+    Action { x: parent.width - 170px; height: 30px; dialog: true; label: "取消"; focused: root.cancel-focused; choose=>{root.choose("cancel");} }
+    Action { x: parent.width - 90px; height: 30px; label: "保存"; primary: true; focused: root.save-focused;
+        enabled: !root.resettable || root.error == ""; choose=>{root.choose("save");} }
+}
+
+export struct MenuItem { id: string, label: string }
+
+export component ContextMenu inherits Rectangle {
+    in property <[MenuItem]> items;
+    in property <bool> copy-shortcut;
+    in property <string> title;
+    in-out property <int> selected;
+    callback choose(int);
+    accessible-role: groupbox; accessible-label: root.title;
+    width: 241px; height: 44px + root.items.length * Metrics.popup-row;
+    Text { x: 16px; y: 6px; height: 28px; width: parent.width - 32px; text: root.title;
+        overflow: elide; vertical-alignment: center; color: Palette.muted; font-size: 13px; }
+    Rectangle { x: 6px; y: 34px; height: 1px; width: parent.width - 12px; background: Palette.edge; }
+    background: Palette.overlay; border-color: Palette.edge; border-width: 1px; border-radius: 10px;
+    drop-shadow-blur: Palette.frost ? (Palette.dark ? 14px : 13px) : 24px;
+    drop-shadow-offset-y: Palette.frost ? 5px : 8px;
+    drop-shadow-color: Palette.frost ? Palette.frost-depth : Palette.menu-shadow;
+    for item[i] in root.items : Rectangle {
+        x: 6px; y: 35px + i * Metrics.popup-row; height: Metrics.popup-row; width: parent.width - 12px;
+        accessible-role: button; accessible-label: item.label;
+        accessible-action-default => {root.choose(i);}
+        background: root.selected == i ? Palette.light : transparent; border-radius: 7px;
+        private property <string> shortcut: item.id == "locate" ? "Ctrl + Shift + E" :
+            item.id == "copy" && root.copy-shortcut ? "Ctrl + C" : "";
+        if item.id == "open" || self.shortcut != "" : Rectangle {
+            private property <string> caption: parent.shortcut;
+            x: parent.width - self.width - 10px; width: item.id == "open" ? 22px : key.preferred-width + 12px;
+            height: 22px; border-radius: 5px; background: Palette.dialog-button;
+            if item.id == "open" : Image {width: 12px; height: 12px; source: @image-url("icons/enter.svg"); colorize: Palette.muted;}
+            key := Text { text: parent.caption; font-size: 12px; color: Palette.muted; }
+        }
+        Image {
+            x: 10px; width: 16px; height: 16px;
+            colorize: root.selected == i ? Palette.accent : Palette.text;
+            source: item.id == "open" ? @image-url("icons/enter.svg") :
+                item.id == "copy" ? @image-url("icons/copy.svg") :
+                item.id == "star" ? @image-url("icons/star.svg") :
+                item.id == "folder-rename" ? @image-url("icons/rename.svg") :
+                item.id == "folder-replace" ? @image-url("icons/refresh.svg") :
+                item.id == "locate" ? @image-url("icons/folder.svg") : @image-url("icons/detach.svg");
+        }
+        Text {x: 36px; width: parent.width - (item.id == "locate" ? 144px : item.id == "copy" && root.copy-shortcut ? 110px : 76px); overflow: elide; text: item.label; font-size: Metrics.small-type;
+            color: root.selected == i ? Palette.accent : Palette.text;}
+        TouchArea {mouse-cursor: pointer; moved=>{if self.has-hover {root.selected = i;}} clicked=>{root.choose(i);}}
+    }
+}

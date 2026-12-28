@@ -1,0 +1,186 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace IGoDelivery
+{
+    static class Setup
+    {
+        // Shared with the previous product to protect the same user profile.
+        const string LockName = @"Local\iSpace.Resident.iSpace-rewrite";
+        static readonly Assembly Binary = Assembly.GetExecutingAssembly();
+
+        static string ProfileLock()
+        {
+            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            byte[] data = new byte[user.BinaryLength];
+            user.GetBinaryForm(data, 0);
+            return @"Global\iSpace.Resident.iSpace-rewrite." + BitConverter.ToString(data).Replace("-", "");
+        }
+
+        static Mutex Acquire(string name)
+        {
+            bool created;
+            var lease = new Mutex(false, name, out created);
+            if (created) return lease;
+            lease.Dispose();
+            throw new IOException("iGo 或旧版 iSpace 正在运行或更新。请用 Ctrl+Q 退出所有版本，再重试。");
+        }
+
+        static bool Confirm(bool installed, bool login, string path, out bool selected)
+        {
+            using (var icon = Icon.ExtractAssociatedIcon(Binary.Location))
+            using (var form = new Form {
+                Icon = icon,
+                Text = "iGo",
+                Font = new Font("Microsoft YaHei UI", 10f),
+                AutoScaleDimensions = new SizeF(96f, 96f), AutoScaleMode = AutoScaleMode.Dpi,
+                FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterScreen,
+                MinimizeBox = false, MaximizeBox = false, BackColor = Color.White,
+                ClientSize = new Size(470, 260)
+            })
+            {
+                var heading = new Label { Left = 20, Top = 20, Width = 430, Height = 32,
+                    Font = new Font(form.Font.FontFamily, 14f, FontStyle.Bold) };
+                var description = new Label { Left = 22, Top = 58, Width = 426, Height = 52,
+                    ForeColor = Color.FromArgb(69, 84, 102) };
+                var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel,
+                    Width = 84, Height = 36, Left = 250, Top = 204 };
+                var ok = new Button { DialogResult = DialogResult.OK, Width = 102, Height = 36,
+                    Left = 346, Top = 204, ForeColor = Color.White,
+                    BackColor = Color.FromArgb(20, 123, 210), FlatStyle = FlatStyle.Flat };
+                ok.FlatAppearance.BorderSize = 0;
+                form.AcceptButton = ok;
+                form.CancelButton = cancel;
+                form.Controls.AddRange(new Control[] { heading, description, cancel, ok });
+#if UNINSTALL
+                heading.Text = "卸载 iGo";
+                description.Text = "安装版和免安装版共用当前账户的数据。\n完整卸载将清空两者的便签、偏好与服务凭据。";
+                var keep = new RadioButton { Text = "仅卸载程序，保留设置与数据", Left = 24,
+                    Top = 114, AutoSize = true, Checked = true };
+                var option = new RadioButton { Text = "完整卸载，删除便签、其他共享数据与服务凭据", Left = 24,
+                    Top = 150, AutoSize = true };
+                form.Controls.Add(keep);
+                ok.Text = "卸载";
+#else
+                heading.Text = (installed ? "更新或修复 iGo" : "为当前用户安装 iGo") + "   " + Build.Version;
+                description.Text = Build.Edition + "  ·  安装版与免安装版共用设置、收藏和服务凭据。\n安装会添加开始菜单入口，原有用户数据保留。";
+                form.Controls.Add(new Label { Text = path, Left = 22, Top = 114, Width = 426,
+                    Height = 24, AutoEllipsis = true, ForeColor = Color.FromArgb(69, 84, 102) });
+                var option = new CheckBox { Text = "登录 Windows 时在后台启动", Left = 24, Top = 150,
+                    Checked = login, AutoSize = true };
+                ok.Text = installed ? "更新或修复" : "安装";
+#endif
+                form.Controls.Add(option);
+                var accepted = form.ShowDialog() == DialogResult.OK;
+                selected = option.Checked;
+                return accepted;
+            }
+        }
+
+#if UNINSTALL
+        // The child holds a second handle to the same mutex until the final
+        // verification completes. The resource is static; no generated commands,
+        // user paths, script files or PowerShell policy switches are involved.
+        static void Finish(string digest, bool full)
+        {
+            string readyName = @"Local\iGo.Remove." + Guid.NewGuid().ToString("N");
+            using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName))
+            using (var resource = new StreamReader(Binary.GetManifestResourceStream("Finish.ps1"), Encoding.ASCII))
+            {
+                var start = new ProcessStartInfo {
+                    FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+                    Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -Command -",
+                    WorkingDirectory = Environment.SystemDirectory,
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true
+                };
+                start.EnvironmentVariables["IGO_PARENT"] = Process.GetCurrentProcess().Id.ToString();
+                start.EnvironmentVariables["IGO_READY"] = readyName;
+                start.EnvironmentVariables["IGO_DIGEST"] = digest;
+                start.EnvironmentVariables["IGO_CHECK"] = full ? "--check-full" : "--check-program";
+                start.EnvironmentVariables["IGO_FINISHED"] = full
+                    ? "已卸载 iGo 并清理当前账户选定的共享数据。"
+                    : "已卸载 iGo，当前账户的设置、缓存及服务凭据已保留。";
+                start.EnvironmentVariables["IGO_FAILED"] = "卸载工具或系统登记尚未清理完成，请关闭占用后重试，必要时通过安装包修复。";
+                using (var child = Process.Start(start))
+                {
+                    using (var writer = child.StandardInput)
+                    {
+                        writer.WriteLine(resource.ReadToEnd());
+                        writer.WriteLine();
+                        writer.WriteLine("Complete-CurrentUserRemoval");
+                        writer.WriteLine();
+                    }
+                    if (!ready.WaitOne(12000))
+                        throw new IOException("无法启动卸载后核对。请检查系统 PowerShell 权限，再次运行卸载工具。");
+                }
+            }
+        }
+#endif
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+#if UNINSTALL
+            bool checking = args.Length == 1 && (args[0] == "--check-full" || args[0] == "--check-program");
+#endif
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            try
+            {
+                var paths = new Layout(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    Environment.GetFolderPath(Environment.SpecialFolder.Programs, Environment.SpecialFolderOption.DoNotVerify));
+                var entries = new UserEntries(paths);
+                var state = entries.Read();
+#if UNINSTALL
+                if (state == null || !String.Equals(Binary.Location, paths.Uninstaller, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("请从 Windows 的已安装应用中卸载本账户的 iGo。");
+                if (checking)
+                {
+                    new Deployment(paths, entries).CheckRemoved(args[0] == "--check-full");
+                    return 0;
+                }
+#else
+                UserEntries.CheckLegacyInstall();
+#endif
+                bool choice;
+                if (!Confirm(state != null, entries.Login, paths.Install, out choice)) return 2;
+#if UNINSTALL
+                if (choice && MessageBox.Show("确认删除以下目录中的便签及其备份、设置、收藏、最近记录、文件索引、缓存，以及对应的服务密钥？\n\n" +
+                    paths.Data + "\n\n使用此目录的其他版本也会失去这些共享数据。此操作无法撤销，搜索目录中的个人文件将保留。",
+                    "确认完整卸载", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return 2;
+#endif
+                using (Acquire(LockName))
+                using (Acquire(ProfileLock()))
+                {
+                    var deployment = new Deployment(paths, entries);
+#if UNINSTALL
+                    Finish(deployment.Remove(choice), choice);
+#else
+                    UserEntries.CheckLegacyInstall();
+                    deployment.Install(Deployment.Payload(Binary), Build.Version, choice);
+#endif
+                }
+#if !UNINSTALL
+                MessageBox.Show("安装完成。请从开始菜单打开 iGo。", "iGo");
+#endif
+                return 0;
+            }
+            catch (Exception e)
+            {
+#if UNINSTALL
+                if (checking) return 1;
+#endif
+                MessageBox.Show("操作未完成。请检查文件占用及账户权限，再运行此工具重试。\n\n" + e.Message,
+                    "iGo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return 1;
+            }
+        }
+    }
+}

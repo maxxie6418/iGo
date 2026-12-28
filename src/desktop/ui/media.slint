@@ -1,0 +1,116 @@
+import { Palette, Metrics, IconButton } from "shared.slint";
+
+export struct MediaInfo {
+    active: bool,
+    title: string,
+    artist: string,
+    playing: bool,
+    can-play: bool,
+    can-prev: bool,
+    can-next: bool,
+    cover: image,
+}
+
+export component Media inherits Rectangle {
+    in property <MediaInfo> info;
+    in property <bool> compact;
+    in property <bool> reduced;
+    callback control(string);
+    changed compact => {root.control("media-cancel");}
+    changed visible => {if !self.visible {root.control("media-cancel");}}
+    private property <bool> playing: info.playing;
+    changed playing => {root.control("media-cancel-main");}
+    private property <float> openness: compact ? 0 : 1;
+    animate openness { duration: root.reduced ? 0ms : Metrics.motion; easing: cubic-bezier(0.42,0,0.2,1); }
+    width: 43px + 199px * openness;
+    height: 34px;
+    clip: true;
+    Rectangle { x: 0; width: 1px; background: Palette.edge; }
+
+    if root.openness > 0 : Rectangle {
+        x: 15px; width: 227px; opacity: root.openness;
+        Rectangle {
+            x: 0; width: 34px; height: 34px; border-radius: 6px; clip: true;
+            background: Palette.light;
+            if root.info.cover.width > 0 : Image {
+                source: root.info.cover; image-fit: cover;
+                width: parent.width; height: parent.height;
+            }
+            if root.info.cover.width == 0 : Image {
+                source: @image-url("icons/music.svg"); colorize: Palette.accent;
+                width: 19px; height: 19px;
+            }
+        }
+        song := Text {
+            x: 43px; y: root.info.artist == "" ? 7px : 0px;
+            height: 19px; width: root.info.playing ? 72px : 92px;
+            font-family: Metrics.latin-font; font-size: 13px; font-weight: 600;
+            color: Palette.ink; text: root.info.title;
+            overflow: elide; vertical-alignment: center;
+        }
+        if root.info.playing : Rectangle {
+            x: 119px; y: song.y + 3px; width: 15px; height: 14px;
+            property <int> tick;
+            Timer {
+                interval: 115ms; running: !root.reduced && !root.compact;
+                triggered => { parent.tick = Math.mod(parent.tick + 1, 8); }
+            }
+            for h[i] in [7, 14, 9, 6] : Rectangle {
+                x: i * 4px; width: 2px; height: h * 1px * (0.5 + Math.abs(Math.mod(parent.tick + i * 3, 8) - 4) / 8);
+                background: Palette.solid; border-radius: 1px;
+            }
+        }
+        Text {
+            x: 43px; y: 19px; height: 15px; width: 92px;
+            font-family: Metrics.latin-font; font-size: 11px; color: Palette.muted;
+            text: root.info.artist; overflow: elide;
+        }
+        IconButton {
+            x: 139px; label: "上一首"; art: @image-url("icons/prev.svg");
+            disabled: !root.info.can-prev || root.openness < 1;
+            opacity: root.info.can-prev ? 1 : 0.52;
+            arm(down) => {root.control(down ? "media-down-prev" : "media-cancel-prev");}
+            changed disabled => {if self.disabled {root.control("media-cancel-prev");}}
+            choose => { root.control("media-prev"); }
+        }
+        IconButton {
+            x: 199px; label: "下一首"; art: @image-url("icons/skip.svg");
+            disabled: !root.info.can-next || root.openness < 1;
+            opacity: root.info.can-next ? 1 : 0.52;
+            arm(down) => {root.control(down ? "media-down-next" : "media-cancel-next");}
+            changed disabled => {if self.disabled {root.control("media-cancel-next");}}
+            choose => { root.control("media-next"); }
+        }
+    }
+    Rectangle {
+        x: parent.width - self.width - 30px * root.openness; width: Metrics.button; height: Metrics.button;
+        border-radius: self.width / 2;
+        background: Palette.ink;
+        opacity: !root.info.can-play ? 0.46 : play.pressed ? 0.72 : play.has-hover ? 0.84 : 1;
+        animate opacity { duration: root.reduced ? 0ms : Metrics.feedback; }
+        Image {
+            width: 16px; height: 16px; colorize: Palette.panel;
+            source: root.info.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+        }
+        play := TouchArea {
+            enabled: root.info.can-play;
+            accessible-role: button;
+            accessible-action-default => {
+                if self.enabled {
+                    root.control(root.info.playing ? "media-down-pause" : "media-down-play");
+                    root.control(root.info.playing ? "media-pause" : "media-play");
+                }
+            }
+            changed enabled => {if !self.enabled {root.control("media-cancel-main");}}
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    root.control(root.info.playing ? "media-down-pause" : "media-down-play");
+                }
+                if e.kind == PointerEventKind.cancel {root.control("media-cancel-main");}
+            }
+            accessible-label: root.info.playing ? "暂停" : "播放";
+            mouse-cursor: pointer;
+            clicked => { root.control(root.info.playing ? "media-pause" : "media-play"); }
+        }
+    }
+}

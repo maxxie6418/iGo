@@ -1,0 +1,206 @@
+import { PanelScroll as ScrollView } from "shared.slint";
+import { Palette } from "shared.slint";
+
+export global Chat {
+    in-out property <[string]> messages;
+    in-out property <bool> streaming;
+    in-out property <bool> stopped;
+    in-out property <string> model;
+    in-out property <string> error;
+    in-out property <length> offset;
+    in-out property <bool> follow: true;
+    callback action(string,string);
+    callback request(string);
+}
+
+component ChatAction inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> outlined;
+    in property <bool> primary;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    background: hit.pressed ? Palette.pressed : hit.has-hover ? (outlined ? Palette.light : Palette.hover) : transparent;
+    border-radius: 7px;
+    border-width: outlined ? 1px : 0px;
+    border-color: hit.has-hover ? Palette.ring : Palette.outline;
+    private property <color> ink: outlined && hit.has-hover ? Palette.accent :
+        (primary || outlined) ? Palette.text : Palette.muted;
+    if !outlined : Image {
+        x: 6px; y: (parent.height - self.height) / 2;
+        width: root.primary ? 14px : 18px; height: self.width;
+        source: root.icon; colorize: root.ink;
+    }
+    Text {
+        x: root.outlined ? 0px : root.primary ? 24px : 31px;
+        y: 0px; width: parent.width - self.x; height: parent.height;
+        text: root.label; color: root.ink;
+        font-size: root.outlined || root.primary ? 13px : 12px;
+        font-weight: root.primary ? 500 : 400;
+        horizontal-alignment: root.outlined ? center : left;
+        vertical-alignment: center;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ChatBar inherits Rectangle {
+    ChatAction {
+        x: -6px; y: 4px; width: 70px; height: 24px;
+        icon: @image-url("icons/plus.svg");
+        label: "新对话"; primary: true;
+        clicked => { Chat.request("new"); }
+    }
+    Rectangle {
+        x: 72px; y: 6px; width: min(240px, model-name.preferred-width + 14px); height: 19px;
+        background: Palette.hover; border-radius: 5px;
+        model-name := Text {
+            width: parent.width - 10px; overflow: elide; text: Chat.model == "" ? "配置模型" : Chat.model; font-size: 11px; font-weight: 500;
+            color: Palette.muted;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        TouchArea {mouse-cursor: pointer; clicked=>{ Chat.request("setup"); }}
+    }
+}
+
+component Avatar inherits Rectangle {
+    width: 30px; height: 30px;
+    background: Palette.solid; border-radius: 9px;
+    Image {
+        width: 18px; height: 18px;
+        source: @image-url("icons/stars.svg");
+        colorize: Palette.on-primary;
+    }
+}
+
+component ChatRow inherits Rectangle {
+    in property <string> message;
+    in property <bool> user;
+    in property <bool> last;
+    private property <bool> placeholder: !user && message == "";
+    private property <bool> copyable: !user && !placeholder && !(last && Chat.streaming);
+    private property <bool> retryable: last && Chat.stopped;
+    private property <length> body-height: max(user || copyable || retryable ? 23px : 30px,
+        placeholder ? status.preferred-height : paragraph.preferred-height);
+    private property <length> question-width: min(parent-width * 0.85, measure.preferred-width + 25px);
+    in property <length> parent-width;
+    height: body-height + (user ? 14px : copyable || retryable ? 34px : 3px);
+    measure := Text {
+        visible: false; text: root.user ? root.message : ""; font-size: 14px;
+    }
+    if root.user : Rectangle {
+        x: root.parent-width - self.width; y: 0px;
+        height: parent.height; width: root.question-width;
+        border-radius: 11px; border-bottom-right-radius: 3px;
+        background: Palette.light;
+    }
+    if !root.user : Avatar { x: 0px; y: 0px; }
+    status := Text {
+        visible: root.placeholder;
+        x: paragraph.x; y: paragraph.y; width: paragraph.width;
+        text: !root.placeholder ? "" : root.last && Chat.streaming ? "正在生成…" :
+            root.last && Chat.error != "" ? Chat.error : "未获得回复";
+        color: Palette.muted; font-size: 13px; wrap: word-wrap;
+    }
+    // Read-only text keeps the copy selection within a message, including wrapped paragraphs.
+    paragraph := TextInput {
+        visible: !root.placeholder;
+        x: root.user ? root.parent-width - root.question-width + 12px : 40px;
+        y: root.user ? 7px : 3px;
+        width: root.user ? root.question-width - 24px : root.parent-width - 45px;
+        height: root.body-height;
+        text: root.message; single-line: false; read-only: true;
+        vertical-alignment: top; wrap: word-wrap;
+        font-size: 14px; line-height-factor: 1.23;
+        color: root.user ? Palette.ink : Palette.text;
+        selection-background-color: Palette.accent; selection-foreground-color: Palette.panel;
+        key-pressed(event) => {
+            if event.text == Key.F1 {
+                Chat.request("settings");
+                return accept;
+            }
+            if event.text == Key.Tab {
+                if !event.modifiers.shift && !event.repeat { Chat.request("next"); }
+                return accept;
+            }
+            if event.text == Key.Escape {
+                Chat.request("focus");
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if root.copyable : ChatAction {
+        x: 34px; y: paragraph.y + paragraph.height + 5px; width: 63px; height: 26px;
+        label: "复制"; icon: @image-url("icons/copy.svg");
+        clicked => { Chat.action("copy", root.message); }
+    }
+    if root.retryable : ChatAction {
+        x: root.copyable ? 101px : 34px; y: paragraph.y + paragraph.height + 5px; width: 86px; height: 26px;
+        label: "重新生成"; icon: @image-url("icons/reset.svg");
+        clicked => { Chat.request("retry"); }
+    }
+}
+
+export component ChatBody inherits Rectangle {
+    // Conditional layout items can report zero on the first pass. Reserve the
+    // full welcome row even before Slint has instantiated its children.
+    private property <length> ideal: Chat.messages.length == 0 ? 106px :
+        max(106px, stack.preferred-height + 28px);
+    private property <bool> generating: Chat.streaming;
+    function follow-end() {
+        let bottom = min(0px, root.height - root.ideal);
+        viewport.content-y = Chat.follow ? bottom : clamp(viewport.content-y, bottom, 0px);
+    }
+    init => { root.follow-end(); }
+    changed generating => {
+        if self.generating {
+            Chat.follow = true;
+            self.follow-end();
+        }
+    }
+    changed ideal => { root.follow-end(); }
+    changed height => { root.follow-end(); }
+    viewport := ScrollView {
+        content-y <=> Chat.offset;
+        width: root.width; height: root.height;
+        content-width: self.width; content-height: max(self.height, root.ideal);
+        scrolled => { Chat.follow = self.content-height + self.content-y - self.height < 30px; }
+        stack := VerticalLayout {
+            x: 18px; y: 14px; width: viewport.visible-width - 36px;
+            height: self.preferred-height; spacing: 12px;
+            if Chat.messages.length == 0 : Rectangle {
+                height: 78px;
+                Avatar { x: 0px; y: 0px; }
+                Text {
+                    x: 40px; y: 0px; height: 30px;
+                    text: Chat.model == "" ? "先配置模型，即可开始对话。" : "想问点什么？";
+                    color: Palette.text; font-size: 14px; vertical-alignment: center;
+                }
+                ChatAction {
+                    x: 40px; y: 42px; width: 102px; height: 36px;
+                    label: Chat.model == "" ? "配置模型" : "润色会议通知"; outlined: true;
+                    clicked => { Chat.request(Chat.model == "" ? "setup" : "meeting"); }
+                }
+                if Chat.model != "" : ChatAction {
+                    x: 150px; y: 42px; width: 116px; height: 36px;
+                    label: "总结一段文字"; outlined: true;
+                    clicked => { Chat.request("summary"); }
+                }
+            }
+            for msg[i] in Chat.messages : ChatRow {
+                parent-width: viewport.visible-width - 36px;
+                user: mod(i, 2) == 0;
+                last: i == Chat.messages.length - 1;
+                message: msg;
+            }
+            if Chat.error != "" && Chat.messages.length > 0 && Chat.messages[Chat.messages.length - 1] != "" : Text {
+                text: Chat.error; color: Palette.muted; font-size: 13px; wrap: word-wrap;
+            }
+        }
+    }
+}
