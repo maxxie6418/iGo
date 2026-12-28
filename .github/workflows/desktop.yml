@@ -1,0 +1,75 @@
+name: iGo desktop
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS-arm64
+            runner: macos-15
+          - platform: Windows-x64
+            runner: windows-2025
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+      RUST_BACKTRACE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc -vV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ matrix.platform }}-${{ hashFiles('src/Cargo.lock') }}
+      - name: Build and test macOS
+        if: runner.os == 'macOS'
+        run: |
+          bash src/scripts/Build-Mac.sh
+          cargo test --manifest-path src/Cargo.toml --locked --release --workspace
+      - name: Create and verify disk image
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist "$RUNNER_TEMP/installer"
+          ditto releases/iGo.app "$RUNNER_TEMP/installer/iGo.app"
+          ln -s /Applications "$RUNNER_TEMP/installer/Applications"
+          codesign --verify --strict "$RUNNER_TEMP/installer/iGo.app"
+          dmg="dist/iGo-macOS-arm64-${GITHUB_SHA:0:8}.dmg"
+          hdiutil create -volname iGo -srcfolder "$RUNNER_TEMP/installer" -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+      - name: Build and test Windows
+        if: runner.os == 'Windows'
+        run: ./src/scripts/Build-Windows.ps1
+      - name: Build and verify installer and portable ZIP
+        if: runner.os == 'Windows'
+        run: |
+          ./src/scripts/Package-Windows.ps1 -Verify
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item .tmp/delivery-*/packages/* dist/
+          if ((Get-ChildItem dist -File).Count -ne 2) { throw 'Expected installer and portable ZIP' }
+      - name: Upload verified packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iGo-${{ matrix.platform }}-${{ github.run_number }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
