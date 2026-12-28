@@ -61,7 +61,8 @@ jobs:
       - name: Build and verify installer and portable ZIP
         if: runner.os == 'Windows'
         run: |
-          ./src/scripts/Package-Windows.ps1 -Verify
+          pwsh -NoProfile -File .github/scripts/Test-UserPackages.ps1
+          if ($LASTEXITCODE) { throw "Package verification failed" }
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item .tmp/delivery-*/packages/* dist/
           if ((Get-ChildItem dist -File).Count -ne 2) { throw 'Expected installer and portable ZIP' }
