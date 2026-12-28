@@ -22,7 +22,7 @@ print(workspace["target_directory"])
 ')
 version=${metadata%%$'\n'*}
 binary="${metadata#*$'\n'}/release/iGo"
-if [[ $# == 0 ]]; then
+if [[ ${1:-} != --no-build ]]; then
     cargo build --release --locked -p igo-desktop
 fi
 [[ -f "$binary" && -x "$binary" && ! -L "$binary" ]] || fail "未找到可执行文件 $binary"
@@ -53,7 +53,8 @@ mkdir -p "$contents/MacOS" "$resources" "$icons"
 if [[ ${1:-} == --universal ]]; then
     lipo -create "$binary" "$second" -output "$contents/MacOS/iGo"
     chmod 755 "$contents/MacOS/iGo"
-    lipo "$contents/MacOS/iGo" -verify_arch arm64 x86_64
+    lipo "$contents/MacOS/iGo" -verify_arch arm64
+    lipo "$contents/MacOS/iGo" -verify_arch x86_64
 else
     install -m 755 "$binary" "$contents/MacOS/iGo"
 fi
