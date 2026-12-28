@@ -6,6 +6,8 @@ mod endpoint;
 mod hotkey;
 #[path = "window/resident.rs"]
 mod resident;
+#[path = "window/shadow.rs"]
+mod shadow;
 #[path = "window/status.rs"]
 mod status;
 
@@ -23,19 +25,84 @@ use objc2_foundation::{NSPoint, NSRect};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, PhysicalSize};
 
+#[cfg(test)]
+pub fn secondary_test() -> bool {
+    std::env::args_os().any(|arg| arg == "--secondary-screen")
+}
+
+#[cfg(test)]
+pub fn test_screen() -> Option<NSRect> {
+    let screens = NSScreen::screens(main_thread());
+    (screens.count() > 1).then(|| screens.objectAtIndex(1).visibleFrame())
+}
+
+#[cfg(test)]
+#[allow(dead_code)] // Invoked by the separate native acceptance executable.
+pub fn check_secondary(ui: &App) {
+    shadow::check(ui);
+    let area = test_screen().expect("secondary display disconnected");
+    let windows = application().windows();
+    for i in 0..windows.count() {
+        let win = windows.objectAtIndex(i);
+        let frame = win.frame();
+        // NSStatusItem briefly creates a zero-height system placeholder.
+        if win.isVisible() && frame.size.height > 0. && frame.size.width > 0. {
+            win.setIgnoresMouseEvents(true);
+            let center = frame.origin.x + frame.size.width / 2.;
+            assert!(
+                (area.origin.x..area.origin.x + area.size.width).contains(&center),
+                "window outside secondary screen {frame:?}"
+            );
+        }
+    }
+    assert!(!application().isActive(), "test process activated");
+    if !ui.window().is_visible() {
+        return;
+    }
+    let frame = window(ui).expect("window").frame();
+    assert!(
+        frame.origin.x >= area.origin.x
+            && frame.origin.x + frame.size.width <= area.origin.x + area.size.width
+            && frame.origin.y >= area.origin.y
+            && frame.origin.y + frame.size.height <= area.origin.y + area.size.height,
+        "window outside secondary display: {frame:?}"
+    );
+}
+
 const WIDTH: f64 = 640.;
 // Keep the search field visible. Slint supplies the fixed panel height.
 const MIN_HEIGHT: f32 = 60.;
 const ANCHOR_HEIGHT: f64 = 340.;
 
-// The clear NSWindow only clips the rounded corners. The software surface
-// does not yet have a verified behind-window NSVisualEffectView.
-pub fn apply_frost(ui: &App, _requested: bool) {
-    ui.set_frost_active(false);
+// Slint and the native window share a single transparency decision.
+// bind_layout runs again after Winit has created the native peer.
+pub fn set_material(host: &slint::Window, requested: bool) -> bool {
+    use slint::winit_030::WinitWindowAccessor;
+    let enabled = requested && frost_unavailable_reason().is_empty();
+    host.with_winit_window(|window| {
+        window.set_blur(enabled);
+        enabled
+    })
+    .unwrap_or(false)
+}
+
+pub fn apply_frost(ui: &App, requested: bool) {
+    // Whole-window blur also samples the transparent corners and lightens
+    // the shadow. The launcher uses a clipped AppKit backdrop instead.
+    ui.set_frost_active(requested && frost_unavailable_reason().is_empty());
+    if ui.window().is_visible()
+        && let Some(win) = window(ui)
+    {
+        shadow::sync(ui, &win);
+    }
 }
 
 pub fn frost_unavailable_reason() -> &'static str {
-    "macOS 当前使用实色"
+    if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency() {
+        "系统已开启减少透明度"
+    } else {
+        ""
+    }
 }
 
 fn main_thread() -> MainThreadMarker {
@@ -84,6 +151,13 @@ pub fn desk_area(host: &slint::Window) -> [i32; 4] {
     ]
 }
 pub fn focus_desk(host: &slint::Window) {
+    #[cfg(test)]
+    if secondary_test() {
+        if let Some(win) = host_window(host) {
+            win.setIgnoresMouseEvents(true);
+        }
+        return;
+    }
     if let Some(win) = host_window(host) {
         if win.isMiniaturized() {
             win.deminiaturize(None);
@@ -127,6 +201,10 @@ pub fn grip(ui: &App) -> Option<Grip> {
 }
 
 fn work_area(win: &NSWindow, hint: Option<DisplayAnchor>) -> Option<NSRect> {
+    #[cfg(test)]
+    if secondary_test() {
+        return test_screen();
+    }
     if let Some(DisplayAnchor(point)) = hint {
         let screens = NSScreen::screens(main_thread());
         for index in 0..screens.count() {
@@ -259,7 +337,7 @@ pub fn resize(ui: &App, desired: f32, force: bool) {
     if force {
         win.setOpaque(false);
         win.setBackgroundColor(Some(&NSColor::clearColor()));
-        win.setHasShadow(true);
+        win.setHasShadow(false);
         win.setCollectionBehavior(
             NSWindowCollectionBehavior::MoveToActiveSpace
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
@@ -272,6 +350,7 @@ pub fn resize(ui: &App, desired: f32, force: bool) {
             }
         }
     }
+    shadow::sync(ui, &win);
 }
 
 pub fn foreground(ui: &App) -> bool {
@@ -297,6 +376,10 @@ pub fn unhide_for_reminder() {
 }
 
 pub fn hide_app() {
+    #[cfg(test)]
+    if secondary_test() {
+        return;
+    }
     let app = application();
     if !app.isHidden() {
         app.hide(None);
@@ -304,6 +387,15 @@ pub fn hide_app() {
 }
 
 pub fn focus(ui: &App) {
+    #[cfg(test)]
+    if secondary_test() {
+        if let Some(win) = window(ui) {
+            win.setIgnoresMouseEvents(true);
+            win.orderFrontRegardless();
+        }
+        ui.invoke_activate();
+        return;
+    }
     let app = application();
     if app.isHidden() {
         app.unhide(None);

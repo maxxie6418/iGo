@@ -267,6 +267,7 @@ impl State {
                         .into(),
                     hint: hints::parent_hint(parent, hints::WIDE),
                     compact_hint: hints::parent_hint(parent, hints::NARROW),
+                    file_date: item.modified.as_str().into(),
                     file: true,
                     file_stamp: item.identity.stamp().into(),
                     file_badge: badge(path).into(),
@@ -275,7 +276,15 @@ impl State {
                 }
             })
             .collect();
-        hints::distinguish(&mut rows);
+        if self.v2.show_paths {
+            hints::distinguish(&mut rows);
+        } else {
+            for row in &mut rows {
+                row.hint = Default::default();
+                row.compact_hint = Default::default();
+            }
+        }
+        super::results::highlight(&mut rows, &ui.get_query());
         let (selected, reopen) = self.files.resolve_selection(update.busy);
         if selected < 0 {
             self.dismiss(ui);
@@ -345,7 +354,7 @@ impl State {
             ui.set_selected(i as i32);
             self.sync_preview(ui);
         }
-        let Verified { hit, identity } = &self.files.hits[i];
+        let Verified { hit, identity, .. } = &self.files.hits[i];
         let can_open = files::can_open(&hit.path, hit.is_dir);
         match action {
             "menu" => {
@@ -469,6 +478,7 @@ mod tests {
 
     fn item(name: &str, id: u128) -> Verified {
         Verified {
+            modified: String::new(),
             hit: Hit {
                 path: PathBuf::from(name),
                 is_dir: false,

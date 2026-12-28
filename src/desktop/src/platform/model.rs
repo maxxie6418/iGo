@@ -2,6 +2,7 @@
 //! Errors crossing the UI boundary never contain input, remote response or credentials.
 mod baidu;
 mod credentials;
+pub mod google_cloud;
 mod http;
 mod response;
 #[cfg(test)]

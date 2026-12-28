@@ -22,6 +22,20 @@ fn dictionary_converts_syllables_without_fabricating_readings() {
 fn dictionary_snapshot() -> io::Result<()> {
     let root = option_env!("CARGO_MANIFEST_DIR").unwrap_or("src/core");
     let pack = Dictionary::open(&Path::new(root).join("../../.tmp/dictionary/zh-en.isd"))?;
+    for line in include_str!("phrases.tsv")
+        .lines()
+        .filter(|s| s.starts_with("短语"))
+    {
+        let row: Vec<_> = line.split('\t').collect();
+        for (i, j) in [(2, 3), (3, 2)] {
+            let entry = pack.lookup_from(row[i], i == 3)?.unwrap();
+            assert!(
+                entry.primary.eq_ignore_ascii_case(row[j])
+                    || entry.notes.iter().any(|p| p.1.eq_ignore_ascii_case(row[j])),
+                "{line}"
+            );
+        }
+    }
     let light = pack.lookup("Light")?.unwrap();
     assert_eq!(light.primary, "光");
     assert_eq!(light.pronunciation, "lait");
@@ -120,4 +134,29 @@ fn dictionary_reads_and_rejects_damaged_records() -> io::Result<()> {
     assert!(Dictionary::open(&path).is_err());
     std::fs::remove_file(path)?;
     Ok(())
+}
+
+#[test]
+fn bilingual_examples_and_phrases() {
+    let mut count = 0;
+    for row in include_str!("phrases.tsv").lines() {
+        let fields: Vec<_> = row.split('\t').collect();
+        assert_eq!(fields.len(), 4);
+        if fields[0] == "短语" {
+            count += 1;
+        }
+        for (i, j, source) in [(2, 3, b'e'), (3, 2, b'c')] {
+            let word = normalize(fields[i]);
+            let entry = supplement(&word, &[source], None).unwrap();
+            assert!(
+                entry.primary == fields[j] || entry.notes.iter().any(|n| n.1 == fields[j]),
+                "{row}"
+            );
+            assert!(supplement(&word, &[if source == b'e' { b'c' } else { b'e' }], None).is_none());
+        }
+    }
+    assert_eq!(count, 44);
+    let light = supplement("light", b"e", None).unwrap();
+    assert!(light.notes.iter().any(|n| n.0 == "搭配"));
+    assert!(light.notes.iter().any(|n| n.0 == "例句"));
 }

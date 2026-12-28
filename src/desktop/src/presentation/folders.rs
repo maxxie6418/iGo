@@ -116,10 +116,11 @@ impl State {
         };
         match action {
             "star" => self.remove_folder(ui, id),
-            "open" if !self.executing => {
+            "open" | "locate" if !self.executing => {
                 self.executing = true;
                 self.auto_hide = true;
-                self.jobs.open_folder(id.to_owned(), path.into());
+                self.jobs
+                    .open_folder(id.to_owned(), path.into(), action == "locate");
             }
             "copy" => self.copy_value(ui, path),
             "folder-replace" => self.pick_bookmark(ui, Some(id)),

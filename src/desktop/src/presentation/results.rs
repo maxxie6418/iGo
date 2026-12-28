@@ -4,6 +4,36 @@ use igo_core::{AppEntry, AppKind, Catalog};
 use slint::{ComponentHandle, Model, ModelRc, VecModel, platform::Key};
 use std::{collections::HashMap, path::Path};
 
+pub(super) fn highlight(rows: &mut [Entry], query: &str) {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return;
+    }
+    // ASCII folding preserves byte boundaries in mixed CJK names.
+    let runs = |text: &str| {
+        let i = text.to_ascii_lowercase().find(&query)?;
+        let end = i + query.len();
+        Some((
+            slint::SharedString::from(&text[..i]),
+            slint::SharedString::from(&text[i..end]),
+            slint::SharedString::from(&text[end..]),
+        ))
+    };
+    for row in rows {
+        if let Some(parts) = runs(&row.label) {
+            (row.before_match, row.match_text, row.after_match) = parts;
+        }
+        if row.file {
+            if let Some(parts) = runs(&row.hint) {
+                (row.hint_prefix, row.hint_match, row.hint_suffix) = parts;
+            }
+            if let Some(parts) = runs(&row.compact_hint) {
+                (row.compact_prefix, row.compact_match, row.compact_suffix) = parts;
+            }
+        }
+    }
+}
+
 fn unavailable(id: &str) -> String {
     let raw = id.rsplit(['\\', '/', ':', '!']).next().unwrap_or(id);
     raw.strip_suffix(".lnk").unwrap_or(raw).to_owned()
@@ -256,6 +286,7 @@ impl State {
             self.list(q.trim())
         };
         distinguish(&mut rows, &self.apps);
+        highlight(&mut rows, &q);
         for i in 0..rows.len() {
             if !rows[i].folder {
                 continue;
@@ -405,7 +436,10 @@ impl State {
         } else {
             // Keep the first and last rows clear of the window outline.
             let top = (next / columns) as f32 * ui.get_result_stride();
-            (top, ui.get_result_height() + 2. * ui.get_result_top())
+            (
+                top,
+                ui.get_result_height() + ui.get_result_top() + ui.get_result_bottom(),
+            )
         };
         let visible = (crate::platform::window::target_height(ui) - ui.get_reserved()).max(0.);
         if ui.get_total() <= visible + 0.5 {

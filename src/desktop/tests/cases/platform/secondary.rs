@@ -505,6 +505,7 @@ fn comparison(app: &App, scene: &str, category: Option<usize>, frost: bool) {
                 ("", "照亮"),
             ]
             .map(|(label, value)| crate::TrRow {
+                gloss: Default::default(),
                 label: label.into(),
                 value: value.into(),
                 kind: "sense".into(),

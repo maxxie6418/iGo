@@ -159,6 +159,19 @@ impl State {
                 toggle("quick-restore", "快速恢复", self.quick_restore),
                 "",
             );
+            #[cfg(target_os = "macos")]
+            {
+                push(
+                    0,
+                    toggle("show-dock", "在 Dock 中显示", self.v2.show_dock),
+                    "程序坞 图标",
+                );
+                push(
+                    0,
+                    toggle("show-menu-bar", "在顶部菜单栏显示", self.v2.show_menu_bar),
+                    "状态栏 顶部状态栏 图标",
+                );
+            }
             let quit = if cfg!(target_os = "macos") {
                 "⌘ Q"
             } else {
@@ -323,6 +336,35 @@ impl State {
         }
         if key.starts_with("key-") {
             self.shortcut_option(ui, key);
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(key, "show-dock" | "show-menu-bar") {
+            let (setting, result) = if key == "show-dock" {
+                let enabled = !self.v2.show_dock;
+                (&mut self.v2.show_dock, self.resident.set_dock(enabled))
+            } else {
+                let enabled = !self.v2.show_menu_bar;
+                (
+                    &mut self.v2.show_menu_bar,
+                    self.resident.set_menu_bar(ui, enabled),
+                )
+            };
+            match result {
+                Ok(()) => {
+                    *setting = !*setting;
+                    self.persist_interaction();
+                    if !self.v2.show_dock && !self.v2.show_menu_bar {
+                        if self.resident.shortcut_active() {
+                            self.toast(ui, "图标已隐藏，仍可用全局快捷键呼出");
+                        } else {
+                            self.toast(ui, "图标已隐藏，快捷键不可用，请先更换呼出键");
+                        }
+                    }
+                }
+                Err(e) => self.toast(ui, e),
+            }
+            self.settings_rows(ui);
             return;
         }
         if key == "pin-style" {

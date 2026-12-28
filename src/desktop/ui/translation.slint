@@ -1,6 +1,6 @@
 import { Palette, Metrics, IconButton, PanelScroll as ScrollView } from "shared.slint";
 
-export struct TrRow { label: string, value: string, kind: string }
+export struct TrRow { label: string, value: string, gloss: string, kind: string }
 export global Translation {
     in-out property <[string]> providers;
     in-out property <int> provider;
@@ -17,6 +17,7 @@ export global Translation {
     in-out property <length> offset;
     in-out property <[TrRow]> rows;
     in-out property <[TrRow]> forms;
+    in-out property <[string]> definitions;
     callback request(string,string);
 }
 
@@ -54,21 +55,47 @@ export component TranslationBar inherits Rectangle {
         Rectangle {
             width: 165px; height: 31px;
             Rectangle { x: 1px; width: 1px; height: 12px; background: Palette.outline; }
-            if Translation.status == "empty" || Translation.undetermined : Text {
-                x: 14px; text: Translation.status == "empty" ? "自动识别 · 中英互译" : "自动识别";
-                font-size: 12px; color: Palette.muted;
+            if Translation.status == "empty" : Text {
+                x: 13px; text: "自动识别 · 中英互译"; font-size: 12px; color: Palette.muted;
             }
-            if Translation.status != "empty" && !Translation.undetermined : Rectangle {
-                Choice { x: 7px; width: 42px; height: 23px; size: 12px;
-                    caption: "自动"; current: !Translation.manual;
-                    choose=>{if Translation.manual {Translation.request("source","auto");}} }
-                Choice { x: 50px; width: 42px; height: 23px; size: 12px;
-                    caption: Translation.chinese ? "中文" : "英语"; current: Translation.manual;
-                    choose=>{Translation.request("source", Translation.chinese ? "en" : "zh");} }
-                IconButton { x: 93px; segment: true; glyph: 15px;
+            if Translation.status != "empty" : Rectangle {
+                picker := Rectangle {
+                    x: 17px; height: 24px; width: Translation.manual ? 41px : 70px;
+                    accessible-role: button;
+                    accessible-label: "选择原文语言";
+                    accessible-action-default => {languages.show();}
+                    Text {
+                        x: 0; font-size: 12px; color: pick.has-hover ? Palette.accent : Palette.muted;
+                        text: Translation.undetermined ? "自动识别" :
+                            (Translation.manual ? "" : "自动  ") + (Translation.chinese ? "中文" : "英语");
+                    }
+                    Image {
+                        x: parent.width - 14px; width: 14px; height: 14px;
+                        source: @image-url("icons/arrow.svg"); transform-rotation: 90deg; colorize: Palette.muted;
+                    }
+                    pick := TouchArea { mouse-cursor: pointer; clicked=>{languages.show();} }
+                    languages := PopupWindow {
+                        x: -6px; y: picker.absolute-position.y > 200px ? -92px : 25px;
+                        width: 104px; height: 92px;
+                        Rectangle {
+                            border-radius: 8px; background: Palette.overlay; border-color: Palette.outline; border-width: 1px;
+                            for name[i] in ["自动识别","中文","英语"] : Choice {
+                                x: 4px; y: 4px + i * 28px; width: 96px; height: 28px; caption: name;
+                                current: i == (!Translation.manual ? 0 : Translation.chinese ? 1 : 2);
+                                choose=>{languages.close(); Translation.request("source",i == 0 ? "auto" : i == 1 ? "zh" : "en");}
+                            }
+                        }
+                    }
+                }
+                if !Translation.undetermined : IconButton {
+                    x: picker.x + picker.width + 3px; width: 24px; height: 24px; segment: true; glyph: 15px;
                     art: @image-url("icons/reverse.svg"); label: "反查译文"; disabled: Translation.result == "";
-                    choose=>{Translation.request("reverse","");} }
-                Text { x: 126px; text: Translation.chinese ? "英语" : "中文"; font-size: 12px; color: Palette.muted; }
+                    choose=>{Translation.request("reverse","");}
+                }
+                if !Translation.undetermined : Text {
+                    x: picker.x + picker.width + 32px; text: Translation.chinese ? "英语" : "中文";
+                    font-size: 12px; color: Palette.muted;
+                }
             }
         }
     }
@@ -80,7 +107,8 @@ component CopyValue inherits Rectangle {
     in property <color> ink: Palette.ink;
     in property <length> size: 14px;
     in property <string> family: Metrics.ui-font;
-    height: max(23px, body.preferred-height, plain.preferred-height);
+    in property <int> weight: 400;
+    height: max(20px, body.preferred-height, plain.preferred-height);
     accessible-role: button;
     accessible-label: "复制 " + value;
     accessible-action-default=>{Translation.request("copy",root.value);}
@@ -110,7 +138,7 @@ component CopyValue inherits Rectangle {
             plain := Text {
                 visible: !body.has-selection && !area.has-hover;
                 x: 0; y: 0; width: parent.width; height: parent.height;
-                text: root.value; color: root.ink; font-size: root.size; font-family: root.family;
+                text: root.value; color: root.ink; font-size: root.size; font-family: root.family; font-weight: root.weight;
                 wrap: word-wrap; vertical-alignment: center;
             }
         }
@@ -129,16 +157,16 @@ component Primary inherits Rectangle {
     }
     note := Text {
         x: title.width + 8px; width: min(self.preferred-width + 2px, max(0px,parent.width - self.x - 170px));
-        text: Translation.phonetic; overflow: elide; font-size: 13px; color: Palette.muted;
+        text: Translation.phonetic; overflow: elide; font-size: 14px; color: Palette.muted;
         font-family: Metrics.latin-font;
     }
     if Translation.count > 0 : Rectangle {
-        x: note.x + note.width + 6px; width: 62px; height: 21px;
+        x: note.x + note.width + 8px; width: 62px; height: 21px;
         background: Palette.surface; border-width: 1px; border-color: Palette.edge; border-radius: 5px;
         Text { text: "\{Translation.count} 个义项"; font-size: 12px; color: Palette.muted; }
     }
     Rectangle {
-        x: parent.width - 88px; y: 3.5px; width: 88px; height: 31px; border-radius: 7px;
+        x: parent.width - 89px; y: 4px; width: 89px; height: 31px; border-radius: 7px;
         background: Palette.light; border-color: Palette.ring; border-width: hit.has-hover ? 1px : 0px;
         Image {x: 8px; width: 16px; height: 16px; source: @image-url("icons/copy.svg"); colorize: Palette.accent;}
         Text {x: 30px; text: "复制"; color: Palette.accent; font-size: 13px; font-weight: 500;}
@@ -151,47 +179,97 @@ component Primary inherits Rectangle {
 }
 component Definition inherits Rectangle {
     in property <TrRow> datum;
-    in property <length> column;
+    in property <length> gap;
     private property <bool> sense: datum.kind == "sense";
+    private property <bool> stacked: datum.kind == "example";
+    private property <bool> paired: datum.gloss != "";
+    private property <length> body-height: max(sense ? 27px : 22px, caption.preferred-height + 4px,
+        stacked ? value.height + gloss.height + 1px : max(value.height, gloss.height));
     private property <color> tint: datum.label.ends-with("动词") ? Palette.verb :
         datum.label == "形容词" ? Palette.adjective : datum.label == "副词" ? Palette.adverb : Palette.noun;
-    height: max(25px, value.height + 2px, caption.preferred-height + 5px);
+    height: gap + body-height;
     Rectangle {
-        x: 0; y: 3px; height: max(19px,caption.preferred-height + 2px);
-        width: min(root.column - 10px,caption.preferred-width + (root.sense ? 9px : 1px));
+        x: 0; y: root.gap + (root.sense ? (root.body-height - self.height) / 2 : 1px);
+        height: max(19px,caption.preferred-height + 2px);
+        width: min(61px,caption.preferred-width + (root.sense ? 8px : 1px));
         background: root.sense && root.datum.label != "" ? root.tint.with-alpha(0.09) : transparent;
         border-radius: 4px;
-        caption := Text {width: parent.width - (root.sense ? 6px : 0px); text: root.datum.label; wrap: char-wrap;
-            color: root.sense ? root.tint : Palette.muted; font-size: root.sense ? 11.5px : 12px; horizontal-alignment: center;}
+        caption := Text {
+            width: parent.width - (root.sense ? 6px : 0px); text: root.datum.label; wrap: char-wrap;
+            color: root.sense ? root.tint : Palette.muted; font-size: !root.sense ? 12px : root.datum.label == "不及物动词" ? 10.5px : 11.5px;
+            horizontal-alignment: center;
+        }
     }
-    value := CopyValue { x: root.column; width: parent.width - self.x; value: root.datum.value;
-        size: root.sense ? 14px : 13px; ink: root.sense ? Palette.ink : Palette.muted; }
+    value := CopyValue {
+        x: 64px; y: root.gap + (root.sense ? (root.body-height - self.height) / 2 : 0px);
+        width: !root.paired || root.stacked ? parent.width - self.x : (parent.width - self.x - 16px) / 2;
+        value: root.datum.value; weight: root.sense && Platform.os != OperatingSystemType.macos ? 500 : 400;
+        size: root.sense ? 14px : 13px; ink: root.sense ? Palette.ink : Palette.text;
+    }
+    gloss := CopyValue {
+        visible: root.paired;
+        x: !root.paired || root.stacked ? value.x : value.x + value.width + 16px;
+        y: root.gap + (root.stacked ? value.height + 1px : root.sense ? (root.body-height - self.height) / 2 : 0px);
+        width: parent.width - self.x; value: root.datum.gloss; size: 13px; ink: Palette.muted;
+    }
 }
 
-// Each line takes the height of its tallest spelling, including wrapped variants.
-component FormLine inherits Rectangle {
-    in property <int> line;
-    in property <length> column;
-    height: cells.preferred-height + 4px;
-    if root.line == 0 : Text {
-        x: 0; y: 0; height: 18px; vertical-alignment: center;
+// The two dictionary lists are independent. Their lengths, line breaks and
+// parts of speech can differ, so never associate definitions by row number.
+component Lexicon inherits Rectangle {
+    private property <bool> bilingual: Translation.definitions.length > 0;
+    private property <bool> expanded;
+    private property <int> preview: 3;
+    height: 5px + max(senses.preferred-height, bilingual ? english.preferred-height : 0px);
+    senses := VerticalLayout {
+        x: 0; y: 5px; width: root.bilingual ? root.width / 2 - 8px : root.width;
+        height: self.preferred-height;
+        for i in min(Translation.count,Translation.rows.length) : Definition {
+            datum: Translation.rows[i];
+        }
+    }
+    english := VerticalLayout {
+        x: root.width / 2 + 8px; y: 5px; width: root.width - self.x;
+        height: self.preferred-height; spacing: 3px;
+        for i in min(Translation.definitions.length,root.expanded ? Translation.definitions.length : root.preview) : CopyValue {
+            value: Translation.definitions[i]; size: 13px; ink: Palette.muted;
+        }
+        if Translation.definitions.length > root.preview : Rectangle {
+            height: 24px;
+            Choice {
+                x: 0; width: 128px; height: 24px; size: 12px;
+                caption: root.expanded ? "收起英释" : "全部英释（\{Translation.definitions.length}）";
+                choose=>{root.expanded = !root.expanded;}
+            }
+        }
+    }
+}
+
+component WordForms inherits Rectangle {
+    height: cells.preferred-height;
+    Text {
+        x: 0; y: 0; height: 22px; vertical-alignment: center;
         text: "词形"; color: Palette.muted; font-size: 12px;
     }
-    cells := HorizontalLayout {
-        x: root.column; y: 0; width: root.width - root.column;
-        alignment: start; spacing: 12px;
-        for i in min(4,Translation.forms.length - root.line * 4) : Rectangle {
-            private property <TrRow> form: Translation.forms[root.line * 4 + i];
-            width: (root.width - root.column - 36px) / 4;
-            height: name.height + spelling.height;
+    // Width follows the actual label and spelling. A single long spelling can
+    // occupy a full row and wrap without truncating its selectable text.
+    cells := FlexboxLayout {
+        x: 64px; y: 0; width: root.width - 64px;
+        spacing-horizontal: 26px; spacing-vertical: 6px;
+        alignment: start; cross-axis-alignment: start;
+        for form in Translation.forms : Rectangle {
+            width: min(root.width - 64px, max(name.preferred-width, measure.preferred-width) + 2px);
+            height: name.height + 1px + spelling.height;
             name := Text {
-                x: 0; y: 0; width: parent.width; height: max(18px,self.preferred-height);
-                text: parent.form.label; font-size: 11.5px; color: Palette.muted;
-                wrap: word-wrap; vertical-alignment: center;
+                x: 0; y: 0; height: 19px;
+                text: form.label; font-size: 11.5px; color: Palette.muted; vertical-alignment: center;
+            }
+            measure := Text {
+                visible: false; text: form.value; font-family: Metrics.latin-font; font-size: 14px; font-weight: 500;
             }
             spelling := CopyValue {
-                x: 0; y: name.height; width: parent.width;
-                value: parent.form.value; family: Metrics.latin-font;
+                x: 0; y: name.height + 1px; width: parent.width;
+                value: form.value; family: Metrics.latin-font; weight: 500;
             }
         }
     }
@@ -200,34 +278,25 @@ component FormLine inherits Rectangle {
 export component TranslationBody inherits Rectangle {
     private property <string> status: Translation.status;
     private property <length> ideal: max(68px,stack.preferred-height + 22px);
-    // All sections share one text edge. Only longer tags such as 不及物动词 widen it.
-    private property <length> column: clamp(labels.preferred-width + 19px, 64px, 90px);
-    Rectangle {
-        visible: false;
-        labels := VerticalLayout {
-            for record in Translation.rows : Text {
-                text: record.label; font-size: record.kind == "sense" ? 11.5px : 12px;
-            }
-        }
-    }
     view := ScrollView {
         content-y <=> Translation.offset;
         width: root.width; height: root.height; content-width: self.visible-width;
         content-height: max(self.height,root.ideal);
         stack := VerticalLayout {
             x: Metrics.gutter; y: 10px; width: view.visible-width - 2 * Metrics.gutter;
-            height: self.preferred-height; spacing: 2px;
+            height: self.preferred-height;
             if Translation.hint != "" || Translation.button != "" : Rectangle {
                 height: max(44px,hint.preferred-height + 6px);
-                hint := Text { x: 0; width: parent.width - (root.status == "missing" ? 222px : Translation.button == "" ? 0px : 127px);
+                hint := Text { x: 0; width: parent.width - (root.status == "missing" || root.status=="google-web" ? 230px : Translation.button == "" ? 0px : 127px);
                     text: Translation.hint; font-size: 13px; color: Palette.muted; wrap: word-wrap; }
+                if root.status=="google-web" : Choice {x:parent.width - 222px;width:106px;height:31px;caption:"本次用微软"; choose=>{Translation.request("microsoft-once","");}}
                 // Keep this hit area away from the next page's send button.
                 if root.status == "missing" : Choice { x: parent.width - 208px; width: 90px; height: 31px;
                     caption: "切到云端"; current: true; choose=>{Translation.request("use-cloud","");}}
                 if Translation.status == "running" && Translation.button != "" : Choice {x: parent.width - 112px; width: 112px; height: 31px;
                     caption: "停止"; current: true; choose=>{Translation.request("stop","");}}
                 if Translation.status != "running" && Translation.button != "" : Choice {x: parent.width - 112px; width: 112px; height: 31px;
-                    caption: Translation.button; current: root.status != "missing"; choose=>{Translation.request(root.status == "scheduled" ? "stop" : "run","");}}
+                    caption: Translation.button; current: root.status != "missing"; choose=>{Translation.request(root.status == "google-web" ? "google-web" : root.status == "scheduled" ? "stop" : "run","");}}
             }
             if root.status == "miss" || (Translation.undetermined && root.status != "running" && root.status != "wait") : Rectangle {
                 height: 34px;
@@ -240,19 +309,16 @@ export component TranslationBody inherits Rectangle {
                     choose=>{Translation.request("source","en");} }
             }
             if Translation.result != "" : Primary {}
-            for i in min(Translation.count,Translation.rows.length) : Definition {
-                datum: Translation.rows[i]; column: root.column;
-            }
+            if Translation.count > 0 || Translation.definitions.length > 0 : Lexicon {}
             if Translation.forms.length > 0 || Translation.rows.length > Translation.count : Rectangle {
-                height: 15px;
-                Rectangle { height: 1px; background: Palette.edge; }
+                height: 19px;
+                Rectangle { y: 8px; height: 1px; background: Palette.edge; }
             }
-            for index in Math.ceil(Translation.forms.length / 4) : FormLine {
-                line: index; column: root.column;
-            }
-            // A dictionary's English definitions are independent of its Chinese senses.
+            if Translation.forms.length > 0 : WordForms {}
             for i in max(0,Translation.rows.length - Translation.count) : Definition {
-                datum: Translation.rows[Translation.count + i]; column: root.column;
+                datum: Translation.rows[Translation.count + i];
+                gap: i == 0 && Translation.forms.length == 0 ? 0px :
+                    self.datum.label != "" ? 11px : self.datum.kind == "example" ? 7px : 2px;
             }
             if Translation.detail != "" : CopyValue {value: Translation.detail; ink: Palette.text;}
         }

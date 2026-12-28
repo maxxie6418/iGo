@@ -144,17 +144,32 @@ impl State {
         } else {
             [l, t, r, b]
         };
+        desk.set_peek(!folded && settings.edge != 0);
+        if desk.get_peek() {
+            let text = self
+                .marks
+                .rows
+                .iter()
+                .take(30)
+                .map(|r| r.1.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            desk.set_excerpt(text.chars().take(1600).collect::<String>().into());
+        }
         desk.set_folded(folded);
+        desk.set_right_edge(settings.edge > 0);
+        #[cfg(target_os = "macos")]
+        window::set_material(host, !folded && ui.get_frost_active());
         if folded {
             self.note.editor.hide(ui);
             let tw = (22. * scale) as i32;
-            let th = (68. * scale) as i32;
+            let th = (64. * scale) as i32;
             let x = if settings.edge < 0 {
                 area[0]
             } else {
                 area[2] - tw
             };
-            host.set_size(LogicalSize::new(22., 68.));
+            host.set_size(LogicalSize::new(22., 64.));
             host.set_position(fit(area, [x, y.saturating_add((h - th) / 2)], [tw, th]));
             #[cfg(windows)]
             window::round_desk_tab(desk, settings.edge < 0);
@@ -217,6 +232,9 @@ impl State {
             return;
         }
         self.save_note(ui);
+        if self.note.dirty {
+            return;
+        }
         if merge {
             if !ui.window().is_visible() {
                 self.show(ui);
@@ -267,6 +285,8 @@ impl State {
             }
             "desk-close" => self.close_desk(ui, false),
             "desk-merge" => self.close_desk(ui, true),
+            "desk-peek" if self.v2.desk.edge != 0 => self.place_desk(ui, false),
+            "desk-fold" if self.v2.desk.edge != 0 => self.place_desk(ui, true),
             "desk-focus" => self.focus_desk(ui),
             "desk-front" => {
                 self.v2.desk.front = !self.v2.desk.front;
@@ -299,6 +319,25 @@ impl State {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[allow(dead_code)]
+impl crate::presentation::Controller {
+    pub fn fixture_dock(&self, ui: &App) {
+        let mut state = self.0.borrow_mut();
+        state.note.editor.test_capture(true);
+        let host = state.note.desk.as_ref().unwrap().window();
+        let area = window::desk_area(host);
+        host.set_position(PhysicalPosition::new(area[0], area[1] + 50));
+        state.save_desk_geometry(ui, true);
+        assert!(state.note.desk.as_ref().unwrap().get_folded());
+    }
+    pub fn check_peek(&self) {
+        let state = self.0.borrow();
+        let desk = state.note.desk.as_ref().unwrap();
+        assert!(desk.get_peek() && desk.get_excerpt().contains("再读一遍"));
     }
 }
 

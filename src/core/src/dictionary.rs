@@ -104,10 +104,15 @@ impl Dictionary {
             return Ok(None);
         }
         let normalized = normalize(query);
+        let found = self.records(&normalized, sources)?;
+        Ok(supplement(&normalized, sources, found))
+    }
+
+    fn records(&self, normalized: &str, sources: &[u8]) -> io::Result<Option<Entry>> {
         let trimmed = normalized
             .trim_end_matches(['.', '。', '!', '?'])
             .trim_end();
-        for word in [normalized.as_str(), trimmed] {
+        for word in [normalized, trimmed] {
             if word.is_empty() || word.len() > 254 {
                 continue;
             }
@@ -145,6 +150,78 @@ impl Dictionary {
         }
         Ok(None)
     }
+}
+
+// Curated bilingual phrases, examples and collocations from the V2 prototype.
+// Keep all native senses, forms and readings. Never infer a sentence translation.
+fn supplement(word: &str, sources: &[u8], mut entry: Option<Entry>) -> Option<Entry> {
+    use std::{collections::HashMap, sync::OnceLock};
+    type Index = HashMap<String, Vec<(&'static str, &'static str, &'static str)>>;
+    static DATA: OnceLock<Index> = OnceLock::new();
+    fn key(s: &str) -> &str {
+        s.trim_end_matches(['.', '。', '!', '?']).trim_end()
+    }
+    let data = DATA.get_or_init(|| {
+        let mut data = Index::new();
+        for row in include_str!("dictionary/phrases.tsv").lines() {
+            let mut fields = row.split('\t');
+            let [kind, head, en, zh] = std::array::from_fn(|_| fields.next().unwrap());
+            for (source, target) in [(en, zh), (zh, en)] {
+                data.entry(key(&normalize(source)).into())
+                    .or_default()
+                    .push(("对译", target, ""));
+            }
+            if matches!(kind, "例句" | "搭配") {
+                data.entry(key(&normalize(head)).into())
+                    .or_default()
+                    .push((kind, en, zh));
+            }
+        }
+        data
+    });
+    let chinese = entry.as_ref().map_or_else(
+        || word.chars().any(|c| ('一'..='鿿').contains(&c)),
+        |e| e.chinese,
+    );
+    if !sources.contains(&if chinese { b'c' } else { b'e' }) {
+        return entry;
+    }
+    let simple = entry
+        .as_ref()
+        .and_then(|e| e.notes.iter().find(|n| n.0 == "简繁"))
+        .and_then(|n| n.1.split_once(" · "))
+        .map(|p| p.0);
+    let Some(rows) = data.get(key(simple.unwrap_or(word))) else {
+        return entry;
+    };
+    for &(kind, a, b) in rows {
+        let e = entry.get_or_insert_with(|| Entry {
+            chinese,
+            primary: a.into(),
+            senses: vec![Sense {
+                label: "短语".into(),
+                text: a.into(),
+            }],
+            ..Default::default()
+        });
+        if b.is_empty() && e.primary.eq_ignore_ascii_case(a) {
+            continue;
+        }
+        let note = (
+            kind.to_owned(),
+            if b.is_empty() {
+                a.into()
+            } else if chinese {
+                format!("{b} · {a}")
+            } else {
+                format!("{a} · {b}")
+            },
+        );
+        if !e.notes.contains(&note) {
+            e.notes.push(note);
+        }
+    }
+    entry
 }
 
 fn normalize(word: &str) -> String {

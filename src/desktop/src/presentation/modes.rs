@@ -62,9 +62,21 @@ impl State {
             ui,
             self.prefs.tools.media && self.page != Page::Settings && ui.window().is_visible(),
         );
-        Self::input_state(ui);
+        self.input_state(ui);
     }
-    pub(super) fn input_state(ui: &App) {
+    pub(super) fn input_state(&self, ui: &App) {
+        ui.set_note_pin_input(
+            self.page == Page::Note
+                && ui
+                    .get_query()
+                    .trim_start()
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| {
+                        super::shortcuts::normalize(ch).to_string() == self.v2.prefixes[4]
+                    }),
+        );
+
         let q = ui.get_query();
         ui.set_has_lines(q.contains(['\r', '\n']));
         ui.set_blank(q.trim().is_empty());
@@ -73,7 +85,7 @@ impl State {
         let end = text.len();
         ui.set_query(text.into());
         ui.invoke_select_text(end as i32, end as i32);
-        Self::input_state(ui);
+        self.input_state(ui);
     }
     pub(super) fn next_mode(&mut self, ui: &App) {
         let pages = self.mode_pages().collect::<Vec<_>>();

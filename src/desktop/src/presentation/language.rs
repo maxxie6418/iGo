@@ -35,6 +35,7 @@ pub(super) struct Language {
     // The Slint global retains completed rows and scroll position while the
     // settings panel is open. Never retain an active request or copy intent.
     suspended: Option<(Provider, SharedString)>,
+    microsoft_once: bool,
     cloud_verified: bool,
     model_verified: bool,
     #[cfg(test)]
@@ -102,6 +103,7 @@ fn row(kind: &str, label: &str, value: &str) -> TrRow {
         kind: kind.into(),
         label: label.into(),
         value: value.into(),
+        gloss: SharedString::default(),
     }
 }
 fn state(t: &Translation<'_>, status: &str, hint: &str, button: &str) {
@@ -117,6 +119,7 @@ fn reset(t: &Translation<'_>) {
     t.set_phonetic("".into());
     t.set_rows(ModelRc::default());
     t.set_forms(ModelRc::default());
+    t.set_definitions(ModelRc::default());
 }
 fn dictionary_rows(entry: &Entry) -> (Vec<TrRow>, Vec<TrRow>) {
     // Keep each copy target intact. The view places forms between the first
@@ -132,9 +135,35 @@ fn dictionary_rows(entry: &Entry) -> (Vec<TrRow>, Vec<TrRow>) {
         ));
         last = label;
     }
+    // Surface the curated bilingual fields before metadata and dictionary
+    // definitions. ECDICT senses and English definitions have no alignment.
+    let paired = |label: &str| matches!(label, "搭配" | "例句");
     last = "";
-    for (label, text) in &entry.notes {
-        rows.push(row("note", if label == last { "" } else { label }, text));
+    for (label, text) in entry
+        .notes
+        .iter()
+        .filter(|(l, _)| l == "搭配")
+        .chain(entry.notes.iter().filter(|(l, _)| l == "例句"))
+        .chain(entry.notes.iter().filter(|(l, _)| !paired(l)))
+    {
+        let caption = if label == last { "" } else { label.as_str() };
+        let item = if paired(label)
+            && let Some((source, target)) = text.split_once(" · ")
+            && !source.is_empty()
+            && !target.is_empty()
+        {
+            TrRow {
+                gloss: target.into(),
+                ..row(
+                    if label == "例句" { "example" } else { "pair" },
+                    caption,
+                    source,
+                )
+            }
+        } else {
+            row("note", caption, text)
+        };
+        rows.push(item);
         last = label;
     }
     let forms = entry
@@ -144,7 +173,21 @@ fn dictionary_rows(entry: &Entry) -> (Vec<TrRow>, Vec<TrRow>) {
         .collect();
     (rows, forms)
 }
-fn present(t: &Translation<'_>, entry: Entry) {
+fn take_definitions(entry: &mut Entry) -> Vec<String> {
+    let mut definitions = Vec::new();
+    entry.notes.retain_mut(|(label, value)| {
+        if label == "英释" {
+            definitions.push(std::mem::take(value));
+            false
+        } else {
+            true
+        }
+    });
+    definitions
+}
+
+fn present(t: &Translation<'_>, mut entry: Entry) {
+    t.set_definitions(strings(take_definitions(&mut entry)));
     let (rows, forms) = dictionary_rows(&entry);
     t.set_chinese(entry.chinese);
     t.set_undetermined(false);
@@ -395,7 +438,10 @@ impl State {
                 );
             }
             Provider::Cloud
-                if (config.cloud_service == CloudService::Baidu && config.baidu_id.is_empty())
+                if (config.cloud_service == CloudService::GoogleCloud
+                    && !config.google_configured)
+                    || (config.cloud_service == CloudService::Baidu
+                        && config.baidu_id.is_empty())
                     || (config.cloud_service == CloudService::Libre
                         && model::validate_cloud(&config.cloud_endpoint).is_err()) =>
             {
@@ -519,6 +565,24 @@ impl State {
             "next" => self.next_mode(ui),
             "stop" | "run" if t.get_status() == "running" => self.prepare_translation(ui, false),
             "stop" if t.get_status() == "scheduled" => self.prepare_translation(ui, false),
+            "microsoft-once"
+                if t.get_status() == "google-web"
+                    && self.language.provider == Provider::Cloud
+                    && self.prefs.tools.cloud_service == CloudService::Google =>
+            {
+                self.translate_with(ui, true);
+            }
+            "google-web"
+                if t.get_status() == "google-web"
+                    && self.language.provider == Provider::Cloud
+                    && self.prefs.tools.cloud_service == CloudService::Google =>
+            {
+                if let Err(error) =
+                    crate::platform::web::google_translate(&ui.get_query(), t.get_chinese())
+                {
+                    self.toast(ui, &error);
+                }
+            }
             "run" if t.get_status() == "setup" => {
                 self.setup(ui, self.language.provider == Provider::Cloud)
             }
@@ -528,6 +592,9 @@ impl State {
         ui.invoke_activate();
     }
     pub(super) fn run_translation(&mut self, ui: &App) {
+        self.translate_with(ui, false);
+    }
+    fn translate_with(&mut self, ui: &App, microsoft_once: bool) {
         if self.page != Page::Translation || ui.get_composing() || !ui.window().is_visible() {
             return;
         }
@@ -568,7 +635,12 @@ impl State {
         let endpoint = config.endpoint.clone();
         let model_name = config.model.clone();
         let cloud = config.cloud_endpoint.clone();
-        let service = config.cloud_service;
+        self.language.microsoft_once = microsoft_once;
+        let service = if microsoft_once {
+            CloudService::Microsoft
+        } else {
+            config.cloud_service
+        };
         let app_id = config.baidu_id.clone();
         let cache = self.language.lookup.clone();
         thread::spawn(move || {
@@ -593,6 +665,9 @@ impl State {
                     match service {
                         CloudService::Microsoft => {
                             model::web_translate::microsoft(&text, source, &cancel)
+                        }
+                        CloudService::GoogleCloud => {
+                            model::google_cloud::translate(&text, source, &cancel)
                         }
                         CloudService::Google => {
                             model::web_translate::google(&text, source, &cancel)
@@ -675,10 +750,22 @@ impl State {
                 reset(&t);
                 match self.language.provider {
                     Provider::Local => self.language.lookup = None,
-                    Provider::Cloud => self.language.cloud_verified = reply.is_ok(),
+                    Provider::Cloud => {
+                        self.language.cloud_verified =
+                            reply.is_ok() && !self.language.microsoft_once
+                    }
                     Provider::Detail => self.language.model_verified = reply.is_ok(),
                 }
                 match reply {
+                    Err(model::web_translate::GOOGLE_WEB) => state(
+                        &t,
+                        "google-web",
+                        model::web_translate::GOOGLE_WEB,
+                        "打开谷歌翻译",
+                    ),
+                    Err(e) if self.language.microsoft_once => {
+                        state(&t, "google-web", e, "打开谷歌翻译")
+                    }
                     Err(e) => state(&t, "error", e, "重试"),
                     Ok(text) => {
                         let (value, note) = if self.language.provider == Provider::Detail {
@@ -688,7 +775,16 @@ impl State {
                         };
                         t.set_result(value.trim().into());
                         t.set_detail(note.trim().into());
-                        state(&t, "ready", "", "");
+                        state(
+                            &t,
+                            "ready",
+                            if self.language.microsoft_once {
+                                "本次由微软翻译，默认服务仍为谷歌"
+                            } else {
+                                ""
+                            },
+                            "",
+                        );
                     }
                 }
             }
@@ -793,6 +889,44 @@ mod tests {
             ]
         );
         assert_eq!(forms.iter().map(fields).collect::<Vec<_>>(), entry.forms);
+    }
+
+    #[test]
+    fn english_definitions_keep_their_own_order_and_count() {
+        let mut entry = Entry {
+            notes: vec![
+                ("英释".into(), "first".into()),
+                ("搭配".into(), "a light bag · 一个轻便的包".into()),
+                ("英释".into(), "second".into()),
+            ],
+            ..Entry::default()
+        };
+        assert_eq!(take_definitions(&mut entry), ["first", "second"]);
+        assert_eq!(entry.notes.len(), 1);
+        assert_eq!(entry.notes[0].0, "搭配");
+    }
+
+    #[test]
+    fn dictionary_splits_only_explicit_pairs_and_keeps_direction() {
+        let entry = Entry {
+            chinese: true,
+            notes: vec![
+                ("英释".into(), "first · second".into()),
+                ("搭配".into(), "开门 · open the door".into()),
+                ("例句".into(), "开门。 · Open the door.".into()),
+                ("例句".into(), "未配对".into()),
+            ],
+            ..Entry::default()
+        };
+        let (rows, _) = dictionary_rows(&entry);
+        assert_eq!(rows[0].value, "开门");
+        assert_eq!(rows[0].gloss, "open the door");
+        assert_eq!(rows[1].kind, "example");
+        assert_eq!(rows[1].gloss, "Open the door.");
+        assert!(rows[2].label.is_empty() && rows[2].gloss.is_empty());
+        assert_eq!(rows[2].value, "未配对");
+        assert_eq!(rows[3].value, "first · second");
+        assert!(rows[3].gloss.is_empty());
     }
 
     #[test]

@@ -24,17 +24,24 @@ pub enum CloudService {
     #[default]
     Microsoft,
     Google,
+    GoogleCloud,
     Baidu,
     // Optional compatible endpoint for explicitly configured installations
     // and the isolated loopback test. It is never a fallback destination.
     Libre,
 }
 impl CloudService {
-    pub const CHOICES: [Self; 3] = [Self::Microsoft, Self::Google, Self::Baidu];
+    pub const CHOICES: [Self; 4] = [
+        Self::Microsoft,
+        Self::Google,
+        Self::Baidu,
+        Self::GoogleCloud,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Microsoft => "微软",
             Self::Google => "谷歌 · 试验",
+            Self::GoogleCloud => "Google Cloud",
             Self::Baidu => "百度",
             Self::Libre => "LibreTranslate",
         }
@@ -55,6 +62,7 @@ pub struct Tools {
     pub endpoint: String,
     pub cloud_endpoint: String,
     pub cloud_service: CloudService,
+    pub google_configured: bool,
     pub baidu_id: String,
     pub model_ids: std::collections::BTreeMap<String, String>,
 }
@@ -74,6 +82,7 @@ impl Default for Tools {
             endpoint: String::new(),
             cloud_endpoint: String::new(),
             cloud_service: CloudService::default(),
+            google_configured: false,
             baidu_id: String::new(),
             model_ids: Default::default(),
         }

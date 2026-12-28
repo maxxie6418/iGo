@@ -79,10 +79,14 @@ export component App inherits Window {
     in property <bool> reminder-due;
     in property <bool> frost-active;
     changed frost-active => { Palette.frost = root.frost-active; }
-    background: root.frost-active || Platform.os == OperatingSystemType.windows ? transparent : Palette.panel;
-    if !root.frost-active && Platform.os == OperatingSystemType.windows : Rectangle {
-        x: 0; y: root.pin-space; width: parent.width; height: parent.height - root.pin-space;
-        background: Palette.panel; border-radius: Metrics.radius;
+    // Keep the same transparent window surface when switching Mac materials.
+    background: root.frost-active || Platform.os == OperatingSystemType.windows || Platform.os == OperatingSystemType.macos ? transparent : Palette.panel;
+    if Platform.os == OperatingSystemType.macos || (!root.frost-active && Platform.os == OperatingSystemType.windows) : Rectangle {
+        x: 0; y: root.pin-space; width: parent.width; height: max(0px, parent.height - root.pin-space);
+        background: root.frost-active ? Palette.frost-fill : Palette.panel;
+        border-radius: Metrics.radius;
+        border-width: root.frost-active ? 1px : 0px;
+        border-color: Palette.frost-line;
     }
     // The Windows glass layer paints the tint and inset rim together so
     // the foreground's integer hit region cannot cut into the smooth arc.
@@ -130,6 +134,7 @@ export component App inherits Window {
     in property <bool> note-reminded;
     in property <string> pin-label;
     in property <bool> pin-tab;
+    in property<bool> note-pin-input;
     in property <bool> pin-writing;
     in property <int> pin-lift;
     // Both styles share the V2 strip width. It must be known before the
@@ -150,9 +155,9 @@ export component App inherits Window {
     out property <length> reserved: body-top + (tools-below || footer ? Metrics.toolbar : 0px);
     out property <length> body-height: max(0px,root.height - reserved);
     changed body-height => {if root.noting {root.command("note-layout");}}
-    private property <int> pane-rank: settings ? 5 : noting ? 4 : chatting ? 3 : translating ? 2 : file-mode ? 1 : 0;
+    private property <int> pane-rank: noting ? 4 : chatting ? 3 : translating ? 2 : file-mode ? 1 : 0;
     private property <float> pane-position: pane-rank;
-    animate pane-position {duration: root.reduced ? 0ms : 235ms; easing: ease-out;}
+    animate pane-position {duration: root.settings || root.reduced ? 0ms : 235ms; easing: ease-out;}
     private property <float> shift: clamp(pane-rank - pane-position,-1,1);
     in property <bool> app-grid;
     in property <bool> adding;
@@ -161,6 +166,7 @@ export component App inherits Window {
     private property <bool> offer-preview: file-mode && Preview.enabled && (selected >= 0 || previewing);
     in property <bool> settings;
     in property <bool> files-enabled;
+    private property <bool> search-menu: !settings && (file-mode || (mode == "apps" && !adding && !managing));
     in property <bool> file-mode;
     in property <bool> translating;
     in property <bool> chatting;
@@ -212,13 +218,14 @@ export component App inherits Window {
     out property <int> anchor: editor.anchor-position-byte-offset;
     // Rendering, icon requests and keyboard navigation share the same rows.
     out property <int> result-columns: home || app-grid ? Metrics.grid-columns : 1;
-    out property <length> result-top: app-grid ? (footer ? 4px : 3px) : footer ? 4px : Metrics.row-padding;
-    out property <length> result-height: app-grid ? (footer ? 69px : Metrics.tile-height) : footer ? 42px : Metrics.row-height;
+    out property <length> result-top: minimal ? Metrics.direct-top : app-grid ? (footer ? 4px : 3px) : footer ? 4px : Metrics.row-padding;
+    out property <length> result-bottom: minimal ? Metrics.direct-bottom : result-top;
+    out property <length> result-height: minimal ? Metrics.direct-row-height : app-grid ? (footer ? 69px : Metrics.tile-height) : footer ? 42px : Metrics.row-height;
     private property <length> row-gap: app-grid ? (footer ? 6px : 8px) : 0px;
     out property <length> result-stride: result-height + row-gap;
     private property <int> row-count: Math.ceil(rows.length / result-columns);
     // Include the preceding row and any partially visible rows at both ends.
-    private property <int> buffered-rows: Math.floor((Metrics.body-height + row-gap - 2 * result-top) / result-stride) + 3;
+    private property <int> buffered-rows: Math.floor((Metrics.body-height + (minimal ? Metrics.toolbar : 0px) + row-gap - result-top - result-bottom) / result-stride) + 3;
     out property <int> result-first: home ? 0 : result-columns *
         max(0, min(row-count - buffered-rows, Math.floor(-scroll / result-stride) - 1));
     out property <int> result-count: home ? rows.length : min(rows.length - result-first, buffered-rows * result-columns);
@@ -233,8 +240,13 @@ export component App inherits Window {
     private property <length> offset: first-count > 0 ? home-stride : 0px;
     private property <bool> prompt: (home && starter) || (file-mode && rows.length == 0);
     out property <length> total: prompt ? 68px : home ? home-top + offset + home-height + (footer ? 8px : 12px) : rows.length == 0 ? 108px :
-        2 * result-top + result-stride * row-count - row-gap;
+        result-top + result-bottom + result-stride * row-count - row-gap;
     private property <length> physical-unit: 1phx;
+    // Round boundaries independently so odd columns absorb a half-pixel
+    // without shifting later tiles. Retina retains the full logical precision.
+    pure function column-edge(index: int, available: length) -> length {
+        return Math.round((available + Metrics.tile-gap) * index / root.result-columns / root.physical-unit) * root.physical-unit;
+    }
     changed physical-unit => {root.command("scale");}
     changed scroll => {root.command("scroll");}
     callback command(string);
@@ -262,8 +274,8 @@ export component App inherits Window {
         border-top-right-radius: root.pin-radius;
         border-bottom-left-radius: root.pin-tab ? 0px : root.pin-radius;
         border-bottom-right-radius: root.pin-tab ? 0px : root.pin-radius;
-        border-width: 1px; border-color: root.frost-active ? transparent : Palette.edge;
-        background: root.frost-active ? transparent : Palette.panel;
+        border-width: 1px; border-color: !root.frost-active ? Palette.edge : Platform.os == OperatingSystemType.macos ? Palette.frost-line : transparent;
+        background: !root.frost-active ? Palette.panel : Platform.os == OperatingSystemType.macos ? Palette.frost-pin : transparent;
         accessible-role: button; accessible-label: "取消置顶";
         accessible-action-default => {root.command("unpin");}
         TouchArea { mouse-cursor: pointer; clicked=>{root.command("unpin");} }
@@ -328,7 +340,8 @@ export component App inherits Window {
         }
         if root.noting : NoteTitle {
             x: 61px; width: cmd.x + cmd.width - self.x; height: parent.height;
-            copy-all => {root.action("format","copy");}
+            caption:root.blank ? "复制全文" : root.note-pin-input ? "置顶" : "追加";
+            copy-all => {if root.blank {root.action("format","copy");}else{root.command("note-append");}}
         }
         if root.pin-writing : Rectangle {
             x: cmd.x - 87px; width: 80px; height: 28px; border-radius: 7px; background: Palette.light;
@@ -351,13 +364,15 @@ export component App inherits Window {
         }
         field := Rectangle {
             x: 61px; y: 10px; height: 40px; width: cmd.x - self.x - root.timer-space -
-                (root.noting ? 98px - cmd.width : (root.web-visible || root.pin-writing) ? 104px : 8px); clip: true;
-            span := Text {visible: false; text: root.query; font-size: Metrics.input-size;}
+                (root.noting ? 98px - cmd.width : (root.web-visible || root.pin-writing) ? 104px : cmd.width > 0px ? 8px : 0px); clip: true;
+            span := Text {visible: false; text: root.query; font-size: Metrics.input-size; letter-spacing: 0.1px;}
             Text {
                 x: 0; y: 0; width: parent.width; height: parent.height;
                 text: root.query != "" || root.composing ? "" : root.noting ? (root.note-status != "" ? root.note-status : "随手记，回车追加到正文…") :
                     root.settings ? "搜索设置" : root.translating ? "输入待翻译的文字" : root.chatting ?
                     (root.enter-send ? "输入问题，按 Enter 发送…" : Platform.os == OperatingSystemType.macos ? "输入问题，按 ⌘ Enter 发送…" : "输入问题，按 Ctrl + Enter 发送…") : root.file-mode ? (root.folders ? "搜索文件夹" : "搜索文件和文件夹") : root.app-grid ? "搜索所有应用" : "搜索应用";
+                font-weight: Platform.os == OperatingSystemType.macos ? 300 : 400;
+                letter-spacing: 0.1px;
                 color: root.frost-active ? Palette.frost-prompt : Palette.subtle; font-size: Metrics.input-size; vertical-alignment: center;
             }
             editor := TextInput {
@@ -370,6 +385,7 @@ export component App inherits Window {
                 text-cursor-width: 1.5px;
                 vertical-alignment: root.multiline ? top : center; color: Palette.ink;
                 font-size: root.multiline ? 15px : Metrics.input-size;
+                letter-spacing: 0.1px;
                 selection-background-color: Palette.solid; selection-foreground-color: Palette.on-primary;
                 cursor-position-changed(p) => {
                     if root.multiline {
@@ -432,16 +448,7 @@ export component App inherits Window {
         }
         cmd := Rectangle {
             x: (root.media.active ? player.x - 8px : parent.width - 13px) - self.width;
-            height: Metrics.button; width: Metrics.button;
-            if Platform.os == OperatingSystemType.macos && !root.noting && !root.chatting && root.query == "" && !root.media.active : Rectangle {
-                x: -12px; width: 42px; height: parent.height; border-radius: 6px;
-                background: quit-hit.has-hover ? Palette.light : transparent;
-                accessible-role: button; accessible-label: "退出 iGo";
-                accessible-action-default => { root.command("quit"); }
-                Text { text: "退出"; font-size: 13px; color: quit-hit.has-hover ? Palette.accent : Palette.muted;
-                    horizontal-alignment: center; vertical-alignment: center; }
-                quit-hit := TouchArea { clicked => { root.command("quit"); } }
-            }
+            height: Metrics.button; width: root.query == "" && !root.chatting && !root.noting ? 0px : Metrics.button;
             if root.chatting && Chat.streaming : IconButton {
                 art: @image-url("icons/stop.svg"); label: "停止"; primary: true; glyph: 17px;
                 choose=>{Chat.request("stop");}
@@ -469,7 +476,7 @@ export component App inherits Window {
         visible: !root.minimal;
         x: 0; y: root.tools-below ? parent.height - self.height : root.pin-space + Metrics.header; height: Metrics.toolbar;
         if root.noting : IconButton {
-            x: parent.width - (root.footer ? 35px : 226px); width: 30px; height: 26px;
+            x: parent.width - (root.footer ? 44px : 236px); y: root.tools-below ? 4px : 3px; width: 30px; height: 26px;
             art: root.detached ? @image-url("icons/desk-merge.svg") : @image-url("icons/detach.svg");
             label: root.detached ? "收回桌面便签" : "分离到桌面";
             choose=>{root.command("note-detach");}
@@ -478,28 +485,44 @@ export component App inherits Window {
             x: 13px; width: 284px; active: root.note-active; pinned: root.note-pinned; reminded: root.note-reminded;
             format(op)=>{root.action("format",op);}
         }
-        if !root.home && !root.language : IconButton {
+        if !root.home && !root.language && !root.search-menu : IconButton {
             x: root.settings ? 15px : 10px; segment: true; outlined: root.settings && root.selected == -2;
             art: @image-url("icons/back.svg"); label: "返回"; choose=>{root.command("back");}
         }
         if root.settings : Rectangle { x: 52px; height: 20px; width: 1px; background: Palette.edge; }
-        if !root.language && !root.folders && !(root.file-mode && root.footer) : Text { x: root.home ? 19px : root.settings ? 65px : 42px; font-weight: root.settings ? 600 : 400; text: root.heading; font-size: 13px;
+        if !root.language && !root.file-mode : Text {
+            x: root.search-menu ? 19px : root.settings ? 65px : 42px;
+            font-weight: root.settings ? 600 : root.search-menu ? 500 : 400;
+            text: root.search-menu ? (root.home || root.app-grid ? "全部应用" : "应用") : root.heading; font-size: 13px;
             color: all.has-hover && root.home ? Palette.accent : Palette.text; }
-        if root.file-mode && root.footer && !root.folders : Rectangle {
-            x: 42px; width: 92px; height: 24px; border-radius: 6px; background: Palette.light;
-            Text { x: 7px; width: parent.width - 14px; text: "文件与文件夹"; overflow: elide; color: Palette.accent; font-size: 12px; }
+        // Keep the search actions next to their title, even with a bottom mode bar.
+        private property <length> label-width: root.file-mode ? (root.folders ? 74px : 96px) : root.app-grid ? 52px : 26px;
+        private property <bool> show-count: root.search-menu && !root.home && !root.footer && !root.prompt;
+        if root.file-mode : Rectangle {
+            x: 19px; width: parent.label-width; height: 24px; border-radius: 6px; background: Palette.light;
+            accessible-role: button;
+            accessible-label: root.folders ? "仅文件夹" : "文件与文件夹";
+            accessible-action-default => {root.command("search-type");}
+            Text {x: 7px; text: root.folders ? "仅文件夹 ▾" : "文件与文件夹 ▾"; color: Palette.accent; font-size: 12px; font-weight: 550;}
+            TouchArea {mouse-cursor: pointer; clicked=>{root.command("search-type");}}
         }
-        if root.folders : Rectangle {
-            x: 42px; height: 23px; width: 83px; border-radius: 6px; background: Palette.light;
-            Text { text: root.heading; font-size: 12px; color: Palette.accent; }
-            TouchArea { mouse-cursor: pointer; clicked=>{root.command("files");} }
+        count := Text {
+            x: 19px + parent.label-width + 6px; width: self.preferred-width;
+            text: parent.show-count ? "· " + root.rows.length : "";
+            color: Palette.muted; font-size: 13px;
         }
-        if root.home : Image {x: 75px; width: 13px; height: 13px; source: @image-url("icons/arrow.svg"); colorize: Palette.muted;}
+        private property <length> after-label: 19px + label-width + (show-count ? 6px + count.width : 0px) + 8px;
+        private property <length> more-x: root.home ? 103px : after-label + (root.offer-preview ? 71px : 0px);
+        if root.search-menu && !root.home : IconButton {
+            x: parent.more-x + 34px; segment: true; art: @image-url("icons/back.svg"); label: "返回";
+            choose=>{root.command("back");}
+        }
+        if root.home : Image {x: 75px; width: 14px; height: 14px; source: @image-url("icons/arrow.svg"); colorize: Palette.muted;}
         all := TouchArea {x: 10px; width: 87px; enabled: root.home; mouse-cursor: pointer; clicked=>{root.command("all");}}
         if root.translating : TranslationBar {x: 13px; y: 0; width: 439px; height: 31px;}
         if root.chatting : ChatBar {x: 18px; width: 420px; height: 31px;}
         if root.offer-preview : PreviewButton {
-            x: root.footer ? 140px : parent.width - 294px; width: 64px; height: 24px;
+            x: parent.after-label; width: 63px; height: 24px;
             toggle=>{root.command("preview");}
         }
         if root.adding : Rectangle {
@@ -520,12 +543,17 @@ export component App inherits Window {
             Text {x: 24px; text: "添加"; color: Palette.accent; font-size: 13px;}
             new-star := TouchArea {mouse-cursor: pointer; clicked=>{root.command("add-favorite");}}
         }
-        if !root.language : Text {x: root.offer-preview && root.footer ? 228px : root.managing ? 224px : root.adding ? 256px : 173px; width: parent.width - self.x - (root.offer-preview ? (root.footer ? 52px : 300px) : root.settings || root.footer ? 56px : 230px); horizontal-alignment: right;
+        if !root.language : Text {
+            x: root.search-menu ? parent.more-x + (root.home ? 34px : 68px) : root.managing ? 224px : root.adding ? 256px : 173px;
+            width: max(0px, parent.width - self.x - (root.settings ? 56px : root.search-menu ? (root.footer ? 14px : 198px) : root.footer ? 56px : 230px));
+            horizontal-alignment: right;
             color: Palette.muted; text: root.status; font-size: 12px; overflow: elide; }
-        if !root.language && !root.settings && !(root.file-mode && root.blank) : IconButton {
-            x: parent.width - (root.footer ? 42px : 221px); segment: true; art: @image-url("icons/refresh.svg");
-            label: root.file-mode ? "刷新文件索引" : "刷新应用"; disabled: root.busy; glyph: 14px;
-            choose=>{root.command("refresh");}
+        if !root.language && !root.settings : IconButton {
+            x: root.search-menu ? parent.more-x : parent.width - (root.footer ? 42px : 221px);
+            width: root.search-menu ? 26px : Metrics.mode-width;
+            segment: true; art: root.search-menu ? @image-url("icons/more.svg") : @image-url("icons/refresh.svg");
+            label: root.search-menu ? "更多搜索操作" : "刷新应用"; glyph: 14px;
+            choose=>{root.command(root.search-menu ? "search-more" : "refresh");}
         }
         if root.settings : IconButton {
             x: parent.width - 41px; segment: true; glyph: 15px; art: @image-url("icons/x.svg");
@@ -545,12 +573,15 @@ export component App inherits Window {
                 text: root.noting ? root.note-count + " 字" :
                     root.chatting ? (Chat.streaming ? "正在回复…" : root.enter-send ? "Enter  发送     Shift + Enter  换行" : Platform.os == OperatingSystemType.macos ? "⌘ Enter  发送" : "Ctrl + Enter  发送") :
                     root.translating ? "↑ ↓  切换翻译方式" :
+                    root.prompt ? "" :
                     !root.search-hints ? (root.home ? "" : root.rows.length > 0 ? root.rows.length + " 项" : root.empty) :
+                    root.file-mode ? root.rows.length + (root.previewing ? " 项 · 回车或双击打开" : " 项 · 打开") :
                     root.selected >= 0 ? (root.rows[root.selected].id == "" ? "Enter  添加收藏" : "Enter  打开 " + root.rows[root.selected].label) : root.empty;
             }
         }
         if root.modes.length > 1 : Rectangle {
-            x: parent.width - 51px - self.width; width: root.modes.length * 27px + 2px; height: 24px;
+            x: parent.width - 51px - self.width; y: (parent.height - self.height + (root.footer || root.tools-below ? 1px : -1px)) / 2;
+            width: root.modes.length * 27px + 2px; height: 24px;
             border-radius: 7px; background: Palette.hover;
             for name[i] in root.modes : IconButton {
                 x: 1px + i * 27px; segment: true; glyph: 15px; active: root.mode == name; outlined: root.tool-focus == i;
@@ -562,14 +593,15 @@ export component App inherits Window {
         }
         if !root.settings : Rectangle { x: parent.width - 46px; height: 12px; width: 1px; background: Palette.outline; }
         if !root.settings : IconButton {
-            x: parent.width - 41px; segment: true; glyph: 15px; art: @image-url("icons/settings.svg");
+            x: parent.width - 41px; y: (parent.height - self.height + (root.footer || root.tools-below ? 1px : -1px)) / 2;
+            segment: true; glyph: 15px; art: @image-url("icons/settings.svg");
             label: "设置"; choose=>{root.command("settings");}
         }
     }
     Rectangle {
         x: 0; y: root.body-top; height: root.body-height; width: parent.width; clip: true;
         visible: !root.collapsed;
-        if root.noting && Platform.os == OperatingSystemType.windows && root.note-error == "" : Rectangle {
+        if root.noting && root.note-error == "" : Rectangle {
             x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
             background: root.frost-active ? Palette.writing-glass : Palette.writing; border-radius: 10px;
             border-width: 1px; border-color: Palette.edge;
@@ -592,22 +624,24 @@ export component App inherits Window {
             horizontal-alignment: center; wrap: word-wrap;
         }
         if root.settings : PreferencesPanel {
-            x: root.shift * 42px; y: 0; width: parent.width; height: max(0px,parent.height - self.y); clip: true;
+            x: 0; y: 0; width: parent.width; height: max(0px,parent.height - self.y); clip: true;
             category: root.category; selected: root.selected; options: root.options; version: root.version; filter: root.query;
             action(a,b)=>{root.action(a,b);}
         }
         if root.translating : TranslationBody {x: root.shift * 42px; y: 0; width: parent.width; height: max(0px,parent.height - self.y); clip: true;}
         if root.chatting : ChatBody {x: root.shift * 42px; y: 0; width: parent.width; height: max(0px,parent.height - self.y); clip: true;}
         if root.previewing : PreviewPane {
+            split: root.footer;
             x: parent.width - 240px; y: 0; width: 240px; height: max(0px,parent.height - self.y); clip: true;
             action(a,b)=>{root.action(a,b);}
         }
         if !root.settings && !root.language : list := ScrollView {
             // Clip rows before the padding so a sliver of the next row cannot be activated.
             private property <length> inset: root.home || root.prompt ? 0px : root.result-top;
+            private property <length> end-inset: root.home || root.prompt ? 0px : root.result-bottom;
             x: root.shift * 42px; y: inset; width: parent.width - (root.previewing ? 240px : 0px);
-            height: max(0px, parent.height - self.y - inset);
-            content-height: max(self.height, root.total - 2 * inset); content-width: self.visible-width;
+            height: max(0px, parent.height - self.y - end-inset);
+            content-height: max(self.height, root.total - inset - end-inset); content-width: self.visible-width;
             content-y <=> root.scroll;
             // A cached batch and the refreshed list can have different sizes.
             // The user may also have moved the panel to a shorter work area.
@@ -632,9 +666,12 @@ export component App inherits Window {
             if root.home && !root.starter : Rectangle {
                 x: 11px; y: root.home-top; width: list.visible-width - 22px; height: root.total - root.home-top;
                 for row[i] in root.rows : Choice {
-                    x: Math.mod(row.slot,root.result-columns) * (self.width + Metrics.tile-gap); y: Math.floor(row.slot/root.result-columns) * root.home-stride;
+                    private property <int> column: Math.mod(row.slot, root.result-columns);
+                    x: root.column-edge(self.column, parent.width);
+                    y: Math.floor(row.slot/root.result-columns) * root.home-stride;
                     height: root.home-height;
-                    width: (parent.width + Metrics.tile-gap)/root.result-columns - Metrics.tile-gap; entry: row; tile: true; selected: root.selected == i;
+                    width: root.column-edge(self.column + 1, parent.width) - self.x - Metrics.tile-gap;
+                    entry: row; tile: true; selected: root.selected == i;
                     sortable: i >= root.first-count && row.id != ""; parent-width: parent.width;
                     number: root.numbers && i < 9 && row.id != "" ? i + 1 : 0;
                     action(a,b)=>{root.action(a,b);}
@@ -642,12 +679,13 @@ export component App inherits Window {
             }
             if !root.home && !root.prompt : results := Rectangle {
                 x: root.app-grid ? 11px : 9px; y: 0;
-                width: list.visible-width - 2 * self.x; height: root.total - 2 * list.inset;
+                width: list.visible-width - 2 * self.x; height: root.total - list.inset - list.end-inset;
                 for item[i] in root.result-count : Choice {
                     private property <int> index: root.result-first + i;
-                    x: Math.mod(self.index, root.result-columns) * (self.width + Metrics.tile-gap);
+                    private property <int> column: Math.mod(self.index, root.result-columns);
+                    x: root.column-edge(self.column, parent.width);
                     y: Math.floor(self.index / root.result-columns) * root.result-stride;
-                    width: (parent.width + Metrics.tile-gap) / root.result-columns - Metrics.tile-gap;
+                    width: root.column-edge(self.column + 1, parent.width) - self.x - Metrics.tile-gap;
                     height: root.result-height; tile: root.app-grid; selected: root.selected == self.index;
                     previewing: root.previewing; adding: root.adding;
                     entry: root.rows[self.index]; action(a,b)=>{root.action(a,b);}
@@ -712,7 +750,7 @@ export component App inherits Window {
             font-size: 13px; overflow: elide; horizontal-alignment: center; vertical-alignment: center;
         }
     }
-    if !root.native-frame && !root.frost-active : Rectangle {
+    if Platform.os != OperatingSystemType.macos && !root.native-frame && !root.frost-active : Rectangle {
         private property <length> bleed: 0px;
         x: -bleed; y: root.pin-space - bleed; width: root.width + 2 * bleed; height: root.height - root.pin-space + 2 * bleed;
         border-width: Metrics.frame-width + bleed; border-radius: Metrics.radius + bleed; border-color: Palette.outline;

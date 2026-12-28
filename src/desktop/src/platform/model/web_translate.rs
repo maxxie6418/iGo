@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const GOOGLE_WEB: &str = "谷歌接口受限或需要验证。可在浏览器中翻译，原文会进入网址。";
 static GOOGLE_PAUSE: Mutex<Option<Instant>> = Mutex::new(None);
 
 const MICROSOFT: [&str; 2] = [
@@ -73,14 +74,14 @@ pub fn google(text: &str, chinese: bool, cancel: &AtomicBool) -> Result<String> 
         .lock()
         .is_ok_and(|until| until.is_some_and(|time| time > Instant::now()))
     {
-        return Err("谷歌翻译已限流，请稍后再试");
+        return Err(GOOGLE_WEB);
     }
     match http::post_form(GOOGLE[chinese as usize], &[("q", text)], cancel) {
-        Err(http::LIMITED) => {
+        Err(http::LIMITED | http::REDIRECT) => {
             if let Ok(mut until) = GOOGLE_PAUSE.lock() {
                 *until = Some(Instant::now() + Duration::from_secs(60));
             }
-            Err("谷歌翻译已限流，请至少一分钟后再试")
+            Err(GOOGLE_WEB)
         }
         Err(err) => Err(err),
         Ok(bytes) => google_text(&bytes),

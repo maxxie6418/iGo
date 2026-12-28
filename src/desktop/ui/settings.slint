@@ -33,7 +33,7 @@ export component PreferencesPanel inherits Rectangle {
     in property <int> category;
     in property <string> filter;
     in property <string> version;
-    private property <length> row-height: Metrics.settings-row;
+    private property <length> row-height: root.filter == "" ? Metrics.settings-row : 50px;
     callback action(string,string);
     Rectangle { x: 0; width: 136px; background: Palette.surface;
         for label[i] in ["常规", "外观与布局", "快捷键与指令", "模式与工具", "服务连接"] : Rectangle {
@@ -81,9 +81,9 @@ export component PreferencesPanel inherits Rectangle {
                 x: 10px; y: parent.height; height: 1px; width: parent.action-end - self.x; background: Palette.edge;
             }
             Text { x: 10px; width: parent.action-end - (row.toggle ? 134px : 226px);
-                y: parent.hint == "" ? 0px : 3px; height: parent.hint == "" ? parent.height : 21px;
+                y: parent.hint == "" ? -1px : 4px; height: parent.hint == "" ? parent.height : 21px;
                 vertical-alignment: center; text: row.id == "dark" ? "外观" : row.label; font-weight: 500; color: Palette.ink; font-size: 14px; overflow: elide; }
-            if self.hint != "" : Text { x: 10px; y: 23px; width: parent.action-end - 134px;
+            if self.hint != "" : Text { x: 10px; y: 27px; width: parent.action-end - 134px;
                 text: parent.hint; color: Palette.muted; font-size: 12px; overflow: elide; }
             if row.toggle && !self.segmented : SwitchMark { x: parent.switch-x; checked: row.checked; }
             if !row.toggle && !self.segmented && !self.keycap : Text {
@@ -94,7 +94,7 @@ export component PreferencesPanel inherits Rectangle {
                 border-radius: 5px; border-width: 1px; border-color: Palette.outline; background: Palette.surface;
                 binding := Text { x: 6px; width: parent.width - 12px; text: row.value; font-size: 12px; color: Palette.ink; overflow: elide; }
             }
-            if row.detail : Image { x: parent.action-end - 13px; width: 14px; height: 14px; source: @image-url("icons/arrow.svg"); colorize: Palette.muted; }
+            if row.detail : Image { x: parent.action-end - 16px; width: 16px; height: 16px; source: @image-url("icons/arrow.svg"); colorize: Palette.muted; }
             action-hit := TouchArea {
                 enabled: !parent.segmented;
                 x: row.id == "quit" ? parent.action-end - 76px : row.toggle && row.detail ? parent.switch-x - 10px : 0px;
@@ -112,7 +112,7 @@ export component PreferencesPanel inherits Rectangle {
                 x: parent.action-end - 54px; width: 54px; height: 30px;
                 accessible-role: button; accessible-label: row.label + "设置";
                 accessible-action-default => { root.action("option", "detail-" + row.id); }
-                Text { x: 6px; text: "设置"; color: hit.has-hover ? Palette.accent : Palette.muted; font-size: 13px; }
+                Text { x: 8px; text: "设置"; color: hit.has-hover ? Palette.accent : Palette.muted; font-size: 13px; }
                 hit := TouchArea { mouse-cursor: pointer; clicked=>{root.action("option","detail-" + row.id);} }
             }
         }

@@ -221,10 +221,10 @@ impl Jobs {
             notify.send(Event::Files(view))
         })
     }
-    pub fn open_folder(&mut self, id: String, path: std::path::PathBuf) {
+    pub fn open_folder(&mut self, id: String, path: std::path::PathBuf, locate: bool) {
         let notify = self.notify.clone();
         self.action = Some(thread::spawn(move || {
-            let result = crate::platform::folders::open(&path);
+            let result = crate::platform::folders::open(&path, locate);
             notify.send(Event::OpenFolder(id, result));
         }));
     }

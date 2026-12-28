@@ -4,7 +4,7 @@
 param(
     [switch]$Offline,
     [ValidatePattern('^[0-9a-fA-F]{64}$')]
-    [string]$CedictSha256 = '88c6ce86e77ebb8c53bafd25c1ecf0be8b4977e14cbc70c98a69abcd9a669f60'
+    [string]$CedictSha256 = 'e42334e290d44f3c3909f4e40a3daacd0e372e8bcd42915ce629fb5d650be9e2'
 )
 
 $ErrorActionPreference = 'Stop'

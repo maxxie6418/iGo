@@ -20,13 +20,14 @@ export component WebAction inherits Rectangle {
 }
 
 export component NoteTitle inherits Rectangle {
+    in property<string> caption:"复制全文";
     callback copy-all();
     Rectangle {
         x: parent.width - 89px; width: 89px; height: 28px; border-radius: 6px;
         background: hit.has-hover ? Palette.light : transparent;
-        accessible-role: button; accessible-label: "复制全文"; accessible-action-default => { root.copy-all(); }
-        Image {x: 8px; source: @image-url("icons/copy.svg"); colorize: hit.has-hover ? Palette.accent : Palette.muted; width: 16px; height: 16px;}
-        Text {x: 29px; text: "复制全文"; font-size: 13px; color: hit.has-hover ? Palette.accent : Palette.muted;}
+        accessible-role: button; accessible-label:root.caption; accessible-action-default => { root.copy-all(); }
+        Image {x: 8px; source: root.caption=="复制全文" ? @image-url("icons/copy.svg") : root.caption=="置顶" ? @image-url("icons/pin.svg") : @image-url("icons/plus.svg"); colorize: hit.has-hover ? Palette.accent : Palette.muted; width: 16px; height: 16px;}
+        Text {x: 29px; text: root.caption; font-size: 13px; color: hit.has-hover ? Palette.accent : Palette.muted;}
         hit := TouchArea { mouse-cursor: pointer; clicked=>{root.copy-all();} }
     }
 }

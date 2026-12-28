@@ -59,6 +59,7 @@ impl State {
                 ("copy", "复制路径"),
                 ("folder-rename", "修改显示名"),
                 ("folder-replace", "重新选择文件夹"),
+                ("locate", "打开所在位置"),
             ]);
             label
         } else if let Some(entry) = self.apps.get(id) {
@@ -101,7 +102,11 @@ impl State {
         if let Some(op) = self.menu_ops.get(i as usize).copied() {
             let id = self.menu_target.clone();
             self.dismiss(ui);
-            self.action(ui, op, &id);
+            if let Some(name) = op.strip_prefix("toolbar-") {
+                self.command(ui, name)
+            } else {
+                self.action(ui, op, &id);
+            }
         }
     }
     pub fn action(&mut self, ui: &App, action: &str, id: &str) {
@@ -244,6 +249,13 @@ impl State {
     }
 
     pub fn command(&mut self, ui: &App, name: &str) {
+        #[cfg(target_os = "macos")]
+        if name == "mac-restore-dock" {
+            if let Err(e) = self.resident.set_dock(self.v2.show_dock) {
+                self.toast(ui, e);
+            }
+            return;
+        }
         if let Some(op) = name.strip_prefix("alarm:") {
             self.reminder_action(ui, op);
             return;
@@ -304,12 +316,26 @@ impl State {
             "note-selection" => self.note_selection(ui),
             "note-save" => self.save_note(ui),
             "note-layout" => self.show_note(ui, false),
+            "note-append" if self.page == Page::Note && !ui.get_composing() => {
+                self.add_line(ui, &ui.get_query(), false)
+            }
+            "note-input" if self.page == Page::Note => ui.invoke_activate(),
             "note-focus" => self.show_note(ui, true),
             "note-tools" if self.page == Page::Note && self.mode_pages().count() > 1 => {
                 self.command(ui, "focus-mode");
                 self.show_note(ui, false);
                 ui.invoke_activate();
             }
+            #[cfg(target_os = "macos")]
+            "animate-height" => {
+                // AppKit may synchronously redraw during set_size, re-entering Slint's
+                // change tracker. Leave the drawn callback before resizing and sample
+                // the latest frame so queued events cannot replay stale heights.
+                let _ = ui.as_weak().upgrade_in_event_loop(|ui| {
+                    window::resize(&ui, ui.get_drawn(), false);
+                });
+            }
+            #[cfg(windows)]
             "animate-height" => window::resize(ui, ui.get_drawn(), true),
             "media-error" => self.toast(ui, "媒体控制不可用，请检查播放器和系统权限"),
             name if name.starts_with("media-") => self.media.command(name),
@@ -372,6 +398,44 @@ impl State {
                 self.settings_rows(ui);
                 self.open_detail(ui, "files");
             }
+            "search-more" | "search-type"
+                if matches!(self.page, Page::Files | Page::Home | Page::All) =>
+            {
+                let ops = if name == "search-type" {
+                    vec![
+                        ("toolbar-files", "文件与文件夹"),
+                        ("toolbar-folders", "仅文件夹"),
+                    ]
+                } else if self.page == Page::Files {
+                    vec![
+                        ("toolbar-refresh", "刷新文件索引"),
+                        ("toolbar-scope", "文件搜索设置"),
+                    ]
+                } else {
+                    vec![
+                        ("toolbar-refresh", "刷新应用"),
+                        ("toolbar-all", "全部应用"),
+                        ("toolbar-settings", "设置"),
+                    ]
+                };
+                self.menu_target = "toolbar".into();
+                self.menu_ops = ops.iter().map(|v| v.0).collect();
+                ui.set_menu_index(0);
+                ui.set_menu(
+                    if name == "search-type" {
+                        "搜索类型"
+                    } else {
+                        "更多搜索操作"
+                    }
+                    .into(),
+                );
+                ui.set_actions(menu_items(ops));
+            }
+            "folders" if self.page == Page::Files && !ui.get_composing() => {
+                self.files.folders = true;
+                self.render(ui, false);
+                ui.invoke_activate();
+            }
             "files" => self.switch(ui, Page::Files),
             "apps" => self.switch(ui, Page::Home),
             "translation" => self.switch(ui, Page::Translation),
@@ -410,7 +474,7 @@ impl State {
                 self.show_note(ui, false);
                 self.resident.watch_activation(ui);
             }
-            "edit" if self.page == Page::Note => Self::input_state(ui),
+            "edit" if self.page == Page::Note => self.input_state(ui),
             "edit" => {
                 self.dismiss(ui);
                 self.prefix(ui);
@@ -462,11 +526,18 @@ impl State {
             }
             if ui.get_media().active && (ch == ' ' || ch == char::from(Key::Return)) {
                 if !repeat {
-                    self.media.command(if ui.get_media().playing {
-                        "media-pause"
-                    } else {
-                        "media-play"
-                    });
+                    let media = ui.get_media();
+                    if media.needs_access {
+                        self.media.command("media-access");
+                    } else if media.can_play {
+                        let (down, up) = if media.playing {
+                            ("media-down-pause", "media-pause")
+                        } else {
+                            ("media-down-play", "media-play")
+                        };
+                        self.media.command(down);
+                        self.media.command(up);
+                    }
                 }
                 return true;
             }
@@ -527,7 +598,12 @@ impl State {
         }
         if is(Key::Escape) {
             if !repeat {
-                if self.page == Page::Note && !ui.get_query().is_empty() {
+                if cfg!(target_os = "macos")
+                    && self.page == Page::Home
+                    && ui.get_query().trim().is_empty()
+                {
+                    self.hide(ui);
+                } else if self.page == Page::Note && !ui.get_query().is_empty() {
                     self.replace_input(ui, "");
                 } else {
                     self.back(ui)
@@ -727,7 +803,11 @@ impl State {
             return false;
         };
         if !repeat && let Some(id) = self.selected(ui) {
-            self.action(ui, op, &id);
+            if let Some(name) = op.strip_prefix("toolbar-") {
+                self.command(ui, name)
+            } else {
+                self.action(ui, op, &id);
+            }
         }
         true
     }

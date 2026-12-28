@@ -213,9 +213,21 @@ impl Checks {
         Some((real, file))
     }
     pub fn resolve(&mut self, path: &Path, dir: bool) -> Option<(PathBuf, Identity)> {
+        self.resolve_result(path, dir)
+            .map(|(path, id, _)| (path, id))
+    }
+    pub fn resolve_result(
+        &mut self,
+        path: &Path,
+        dir: bool,
+    ) -> Option<(PathBuf, Identity, Option<std::time::SystemTime>)> {
         let _policy = NoDownload::enter()?;
         let (real, file) = self.check(path, dir)?;
-        Some((real, Identity::read(&file)?))
+        Some((
+            real,
+            Identity::read(&file)?,
+            file.metadata().ok().and_then(|m| m.modified().ok()),
+        ))
     }
     pub(super) fn verified(
         &mut self,

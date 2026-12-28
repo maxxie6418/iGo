@@ -72,6 +72,7 @@ fn verify_folder_favorites(ui: &App, dir: &std::path::Path) {
             .iter()
             .any(|op| op.id == "folder-replace" && op.label == "重新选择文件夹")
     );
+    assert!(ui.get_actions().iter().any(|op| op.id == "locate"));
     action("choose", "2");
     assert_eq!(ui.get_folder_edit_id(), row.id);
     action("folder-save", "开发文档");
@@ -192,6 +193,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|arg| arg == "--ignored") {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    if platform::window::secondary_test()
+        && std::env::args().any(|s| {
+            matches!(
+                s.as_str(),
+                "--foreground-probe" | "--calculator-smoke" | "--launch-calculator"
+            )
+        })
+    {
+        return Err("副屏测试不允许前台探测或启动外部应用".into());
+    }
     // Separately opted-in smoke test. Never use an arbitrary installed application.
     if std::env::args().any(|arg| arg == "--calculator-smoke") {
         #[cfg(target_os = "macos")]
@@ -219,6 +231,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ui = components::window()?;
     let endpoint = platform::window::Endpoint::open(if foreground {
         "iGo-test-foreground"
+    } else if native {
+        "iGo-test-mac-window"
     } else {
         "iGo-test-input"
     })?
@@ -245,11 +259,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir(&root)?;
     let store = storage::Store::isolated(root.clone());
     #[cfg(target_os = "macos")]
-    if native {
+    if native && platform::window::secondary_test() {
+        assert!(!resident.shortcut_active());
+        store.save_preview(true)?;
+    } else if native {
         assert!(
             resident.shortcut_active(),
             "default shortcut already in use"
         );
+        resident.change_shortcut("Ctrl+Option+K")?;
+        assert!(resident.shortcut_active());
+        resident.change_shortcut(platform::window::shortcut_names()[0])?;
         store.save_preview(true)?;
     }
     let reports = root.join("reports");
@@ -264,7 +284,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         icons: native,
         // Optional for UI checks on a desktop in active use. The ordinary
         // lifecycle test and synthetic blur cases retain their original policy.
-        hide_on_blur: !native || !std::env::args().any(|a| a == "--keep-visible"),
+        hide_on_blur: !native
+            || !std::env::args()
+                .any(|a| matches!(a.as_str(), "--keep-visible" | "--secondary-screen")),
         // An older build saved a drag. It must not position a new panel.
         position: (0.23, 0.55),
         tools: storage::Tools {
@@ -279,10 +301,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         ..Default::default()
     };
+    // The interaction suite starts with the saved single-bar layout. It also
+    // exercises bottom and split layouts through the real settings controls.
+    store.save_panel(&storage::Panel {
+        status: false,
+        ..Default::default()
+    })?;
     let ctl = presentation::install(&ui, store.clone(), prefs, String::new(), resident);
     #[cfg(target_os = "macos")]
     if native {
         macos::verify(&ui, ctl)?;
+        if platform::window::secondary_test() {
+            let (saved, warning) = store.load_interaction()?;
+            assert!(warning.is_empty() && !saved.show_dock && !saved.show_menu_bar);
+        }
         let (note, warning) = store.load_note()?;
         assert!(warning.is_empty() && note.starts_with(br"{\rtf"));
         assert!(store.load_panel()?.0.status);
@@ -572,7 +604,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.invoke_command("clear".into());
         press(&ui, Key::F1);
         ui.invoke_action("option".into(), "cloud-config".into());
-        assert_eq!(ui.get_services().row_count(), 3);
+        assert_eq!(ui.get_services().row_count(), 4);
+        ui.invoke_pick_service(3);
+        assert_eq!(ui.get_url(), "translation.googleapis.com");
+        assert!(ui.get_needs_key() && !ui.get_saved_key());
+        ui.invoke_save_service(ui.get_url(), "".into(), "".into(), false);
+        assert!(ui.get_config_error().contains("Google Cloud"));
+        ui.invoke_pick_service(0);
         assert_eq!(ui.get_url(), "edge.microsoft.com");
         ui.invoke_pick_service(1);
         assert_eq!(ui.get_url(), "translate.googleapis.com");

@@ -167,9 +167,6 @@ fn cold(parent: &str) -> bool {
 }
 
 fn valid_leaf(name: &str) -> bool {
-    if name.len() > MAX_LEAF || matches!(name, "" | "." | "..") || name.contains(['\0', '/']) {
-        return false;
-    }
     #[cfg(windows)]
     {
         if name.ends_with([' ', '.']) || name.bytes().any(|b| b < 32 || b"\\:*?\"<>|".contains(&b))
@@ -193,7 +190,7 @@ fn valid_leaf(name: &str) -> bool {
             return false;
         }
     }
-    true
+    name.len() <= MAX_LEAF && !matches!(name, "" | "." | "..") && !name.contains(['\0', '/'])
 }
 
 fn valid_parent(parent: &str) -> bool {

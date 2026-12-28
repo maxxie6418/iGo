@@ -1,5 +1,4 @@
-//! Keep both the Dock and the menu bar available for recall. All
-//! visibility decisions and the 30-second return point stay in presentation.
+//! Dock and menu bar visibility are independent of the resident hotkey and reminders.
 use super::{Endpoint, application, hide_app, hotkey::Shortcuts, status::StatusItem, window};
 use crate::App;
 use block2::RcBlock;
@@ -18,12 +17,15 @@ use objc2_foundation::{
 use slint::ComponentHandle;
 use std::{cell::RefCell, ptr::NonNull};
 
-struct Observer(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+struct Observer(
+    Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    Retained<NSNotificationCenter>,
+);
 
 impl Drop for Observer {
     fn drop(&mut self) {
         // SAFETY: the token was registered on this center and remains retained.
-        unsafe { NSNotificationCenter::defaultCenter().removeObserver((*self.0).as_ref()) }
+        unsafe { self.1.removeObserver((*self.0).as_ref()) }
     }
 }
 
@@ -32,17 +34,31 @@ fn observe(
     sender: &AnyObject,
     notify: impl Fn() + Send + Sync + 'static,
 ) -> Observer {
+    observe_on(
+        NSNotificationCenter::defaultCenter(),
+        name,
+        Some(sender),
+        notify,
+    )
+}
+fn observe_on(
+    center: Retained<NSNotificationCenter>,
+    name: &NSNotificationName,
+    sender: Option<&AnyObject>,
+    notify: impl Fn() + Send + Sync + 'static,
+) -> Observer {
     let callback = RcBlock::new(move |_: NonNull<NSNotification>| notify());
     // SAFETY: only observe the named AppKit object on the main queue. The
     // callback is sendable and never borrows data from the notification.
     unsafe {
         Observer(
-            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            center.addObserverForName_object_queue_usingBlock(
                 Some(name),
-                Some(sender),
+                sender,
                 Some(&NSOperationQueue::mainQueue()),
                 &callback,
             ),
+            center,
         )
     }
 }
@@ -59,6 +75,10 @@ fn defer(
             // Delayed notifications may refer to an earlier transition.
             // Never let a stale event reopen the panel or dismiss new input.
             let app = application();
+            #[cfg(test)]
+            if super::secondary_test() {
+                return;
+            }
             let deliver = match command {
                 "show" => app.isActive() && !app.isHidden() && !ui.window().is_visible(),
                 "native-hide" => app.isHidden() && ui.window().is_visible(),
@@ -72,27 +92,43 @@ fn defer(
 }
 
 pub struct Resident {
-    _endpoint: Endpoint,
-    _notifications: [Observer; 3],
+    endpoint: Endpoint,
+    _notifications: [Observer; 4],
     status: Option<StatusItem>,
     panel: RefCell<Option<Observer>>,
-    shortcuts: Shortcuts,
+    shortcuts: Option<Shortcuts>,
 }
 
 impl Resident {
     pub fn start(ui: &App, shortcut: &str, endpoint: Endpoint) -> Result<Self, String> {
+        #[cfg(test)]
+        let passive = super::secondary_test();
+        #[cfg(not(test))]
+        let passive = false;
         let app = application();
-        // A bare Cargo executable starts as Prohibited until Winit enters
-        // its event loop. Establish Dock recall before the first show/hide.
-        if app.activationPolicy() != NSApplicationActivationPolicy::Regular {
-            app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-        }
-        let shortcuts = Shortcuts::install(ui)?;
-        // On a conflict the Dock remains available and settings can retry.
-        let _ = shortcuts.change(shortcut);
+        let shortcuts = if passive {
+            None
+        } else {
+            let shortcuts = Shortcuts::install(ui)?;
+            // On a conflict the Dock remains available and settings can retry.
+            let _ = shortcuts.change(shortcut);
+            Some(shortcuts)
+        };
         // SAFETY: these are static NSApplication notification names.
         let events = unsafe {
             [
+                {
+                    let weak = ui.as_weak();
+                    observe_on(
+                        objc2_app_kit::NSWorkspace::sharedWorkspace().notificationCenter(),
+                        objc2_app_kit::NSWorkspaceDidWakeNotification,
+                        None,
+                        move || {
+                            let _ = weak
+                                .upgrade_in_event_loop(|ui| ui.invoke_command("alarm:tick".into()));
+                        },
+                    )
+                },
                 defer(ui, NSApplicationDidBecomeActiveNotification, &app, "show"),
                 defer(ui, NSApplicationDidHideNotification, &app, "native-hide"),
                 defer(
@@ -103,20 +139,64 @@ impl Resident {
                 ),
             ]
         };
-        if endpoint.login {
-            let _ = ui.as_weak().upgrade_in_event_loop(|ui| {
-                if !ui.window().is_visible() {
-                    hide_app();
-                }
-            });
-        }
         Ok(Self {
-            _endpoint: endpoint,
+            endpoint,
             _notifications: events,
-            status: StatusItem::install(ui),
+            status: None,
             panel: RefCell::default(),
             shortcuts,
         })
+    }
+
+    pub fn restore_icons(&mut self, ui: &App, dock: bool, menu: bool, warning: &mut String) {
+        #[cfg(test)]
+        if super::secondary_test() {
+            return;
+        }
+        if self.endpoint.login {
+            // Winit keeps background launches prohibited until didFinishLaunching.
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_millis(50), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_command("mac-restore-dock".into());
+                    if !ui.window().is_visible() && !ui.get_detached() {
+                        hide_app();
+                    }
+                }
+            });
+        } else if let Err(e) = self.set_dock(dock) {
+            warning.push_str(e);
+        }
+        if let Err(e) = self.set_menu_bar(ui, menu) {
+            warning.push_str(e);
+        }
+    }
+
+    pub fn set_dock(&self, visible: bool) -> Result<(), &'static str> {
+        // Accessory applications can still present the launcher and editor.
+        let policy = if visible {
+            NSApplicationActivationPolicy::Regular
+        } else {
+            NSApplicationActivationPolicy::Accessory
+        };
+        let app = application();
+        if app.activationPolicy() == policy || app.setActivationPolicy(policy) {
+            Ok(())
+        } else {
+            Err("无法更改 Dock 图标显示，请重试")
+        }
+    }
+
+    pub fn set_menu_bar(&mut self, ui: &App, visible: bool) -> Result<(), &'static str> {
+        if visible {
+            if !self.status.as_ref().is_some_and(StatusItem::is_visible) {
+                self.status = Some(StatusItem::install(ui).ok_or("无法创建菜单栏图标，请重试")?);
+            }
+        } else {
+            // Drop removes just this NSStatusItem, including its action target.
+            self.status = None;
+        }
+        Ok(())
     }
 
     pub fn watch_activation(&self, ui: &App) {
@@ -128,7 +208,16 @@ impl Resident {
     }
 
     pub fn shortcut_active(&self) -> bool {
-        self.shortcuts.active()
+        self.shortcuts.as_ref().is_some_and(Shortcuts::active)
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn icon_state(&self) -> (bool, bool) {
+        (
+            application().activationPolicy() == NSApplicationActivationPolicy::Regular,
+            self.status.as_ref().is_some_and(StatusItem::is_visible),
+        )
     }
 
     pub fn tray_active(&self) -> bool {
@@ -137,7 +226,10 @@ impl Resident {
     }
 
     pub fn change_shortcut(&self, shortcut: &str) -> Result<(), String> {
-        self.shortcuts.change(shortcut)
+        self.shortcuts
+            .as_ref()
+            .ok_or("测试未注册全局快捷键")?
+            .change(shortcut)
     }
 }
 

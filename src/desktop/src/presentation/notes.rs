@@ -31,7 +31,9 @@ impl State {
         let y = ui.get_body_top();
         let height =
             (super::window::target_height(ui) - ui.get_reserved()).min(ui.get_body_height());
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        let bounds = [10., y + 8., 620., (height - 16.).max(1.)];
+        #[cfg(not(any(windows, target_os = "macos")))]
         let bounds = [
             1.,
             y,
@@ -52,8 +54,15 @@ impl State {
         let (host, target, activate) = if let Some(desk) = &desktop {
             desk.global::<Palette>()
                 .set_dark(ui.global::<Palette>().get_dark());
-            desk.global::<Palette>().set_frost(ui.get_frost_active());
-            if desk.get_folded() {
+            #[cfg(target_os = "macos")]
+            let frost = crate::platform::window::set_material(
+                desk.window(),
+                ui.get_frost_active() && !desk.get_folded(),
+            );
+            #[cfg(not(target_os = "macos"))]
+            let frost = ui.get_frost_active();
+            desk.global::<Palette>().set_frost(frost);
+            if desk.get_folded() || desk.get_peek() {
                 #[cfg(windows)]
                 if launcher && let Err(e) = self.note.editor.show_launcher(ui, bounds, focus) {
                     ui.set_note_error(e.into());
@@ -269,6 +278,9 @@ impl super::Controller {
         let mut state = self.0.borrow_mut();
         assert!(state.note.shown, "{}", ui.get_note_error());
         state.note.editor.test_insert(text);
+        if !ui.get_detached() {
+            state.note.editor.test_capture(false);
+        }
         state.note_changed(ui);
     }
 }

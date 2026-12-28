@@ -110,7 +110,37 @@ pub(super) fn verify(ui: &App, ctl: &presentation::Controller) {
     assert!(ui.get_home() && ui.get_query().is_empty());
     ui.invoke_command("chat".into());
     assert!(ui.get_query().is_empty() && chat.get_messages().row_count() == 6);
+    compose(ui, "保留草稿", true);
+    press(ui, Key::F1);
+    edit_options(ui, "chat", &["chat"]);
+    press(ui, Key::Escape);
+    reopen(31);
+    press(ui, Key::F1);
+    edit_options(ui, "chat", &["chat"]);
+    press(ui, Key::Escape);
+    ui.invoke_command("chat".into());
+    assert_eq!(ui.get_query(), "保留草稿");
+    assert_eq!(chat.get_messages().row_count(), 6);
     chat.invoke_request("new".into());
+    // Example buttons only fill the draft and never send without confirmation.
+    chat.invoke_request("report".into());
+    assert_eq!(ui.get_query(), "怎么快速找到最近的报告？");
+    chat.invoke_request("meeting".into());
+    assert_eq!(ui.get_query(), "怎么快速找到最近的报告？");
+    ui.invoke_command("clear".into());
+    chat.invoke_request("meeting".into());
+    assert!(ui.get_query().contains("评审会"));
+    assert_eq!(chat.get_messages().row_count(), 0);
+    let id = ctl.fixture_stream_start(ui);
+    ctl.fixture_stream_update(ui, id, Some("会议通知"));
+    assert!(!chat.get_suggest_shorter());
+    ctl.fixture_stream_update(ui, id, None);
+    assert!(chat.get_suggest_shorter());
+    chat.invoke_request("shorter".into());
+    assert_eq!(ui.get_query(), "再简短一些");
+    assert_eq!(chat.get_messages().row_count(), 2);
+    chat.invoke_request("new".into());
+    assert!(!chat.get_suggest_shorter());
     ui.invoke_command("apps".into());
     assert!(ui.get_home() && chat.get_messages().row_count() == 0);
 }

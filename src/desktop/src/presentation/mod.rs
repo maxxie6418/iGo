@@ -119,6 +119,12 @@ pub fn install(
         warning.push_str(&format!(" 快捷键 {name} 注册失败，{e}"));
         v2.hotkey = None;
     }
+    #[cfg(target_os = "macos")]
+    let resident = {
+        let mut resident = resident;
+        resident.restore_icons(ui, v2.show_dock, v2.show_menu_bar, &mut warning);
+        resident
+    };
     let mut panel = match store.load_panel() {
         Ok((panel, notice)) => {
             warning.push_str(&notice);
@@ -299,6 +305,24 @@ pub fn install(
 impl Controller {
     #[cfg(test)]
     #[allow(dead_code)]
+    pub fn fixture_home(&self, ui: &App) {
+        let mut state = self.0.borrow_mut();
+        let ids: Vec<_> = state
+            .apps
+            .entries()
+            .iter()
+            .take(11)
+            .map(|app| app.id.clone())
+            .collect();
+        assert_eq!(ids.len(), 11);
+        state.prefs.usage.recent = ids[..6].to_vec();
+        state.prefs.usage.favorites = ids[6..].to_vec();
+        state.folders.reconcile(&ids[6..]);
+        state.render(ui, true);
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn fixture(&self, ui: &App, entries: Vec<igo_core::AppEntry>) {
         let mut state = self.0.borrow_mut();
         state.apps = Catalog::new(entries);
@@ -317,6 +341,12 @@ impl Controller {
             Err("测试失败".into())
         };
         state.completed(ui, entry, false, result);
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    #[allow(dead_code)]
+    pub fn fixture_icons(&self) -> (bool, bool) {
+        self.0.borrow().resident.icon_state()
     }
 
     pub fn start_hidden(&self, ui: &App) -> Result<(), String> {

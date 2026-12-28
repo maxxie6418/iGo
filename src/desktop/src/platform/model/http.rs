@@ -31,10 +31,12 @@ const CONNECTION: &str = "无法连接服务，请检查网络和地址";
 pub(super) const LIMITED: &str = "服务限流或额度不足，请稍后重试";
 const TIMEOUT: &str = "等待服务超时，请稍后重试";
 
+pub(super) const REDIRECT: &str = "服务请求重定向，请填写最终地址";
+
 fn status(code: u32) -> Result<()> {
     match code {
         200..=299 => Ok(()),
-        300..=399 => Err("服务请求重定向，请填写最终地址"),
+        300..=399 => Err(REDIRECT),
         401 | 403 => Err("服务拒绝访问，请检查权限和密钥"),
         402 => Err("服务账户余额不足（HTTP 402），请充值或切换服务"),
         404 | 405 => Err("请检查服务地址、接口路径和模型名称"),
@@ -275,11 +277,19 @@ fn headers(addr: &Endpoint, mime: &str, key: &str) -> String {
     let mut headers =
         format!("Content-Type: {mime}\r\nAccept: application/json, text/event-stream\r\n");
     if !key.is_empty() {
-        headers.push_str(if addr.host == "api.xiaomimimo.com" {
-            "api-key: "
-        } else {
-            "Authorization: Bearer "
-        });
+        headers.push_str(
+            if addr.secure
+                && addr.port == 443
+                && addr.host == super::google_cloud::HOST
+                && addr.path == "/language/translate/v2"
+            {
+                "X-Goog-Api-Key: "
+            } else if addr.host == "api.xiaomimimo.com" {
+                "api-key: "
+            } else {
+                "Authorization: Bearer "
+            },
+        );
         headers.push_str(key);
         headers.push_str("\r\n");
     }
@@ -441,8 +451,17 @@ fn signed_translation_text_uses_utf8_form_encoding_and_rejects_dynamic_query() {
 }
 
 #[test]
-fn mimo_header_matches_only_the_exact_hostname() {
+fn service_headers_match_the_exact_destination() {
+    let addr = Endpoint::parse("https://translation.googleapis.com/language/translate/v2").unwrap();
+    assert_eq!(
+        headers(&addr, "application/json", "sample").lines().last(),
+        Some("X-Goog-Api-Key: sample")
+    );
     for (name, expect) in [
+        (
+            "https://translation.googleapis.com/language/translate/v2",
+            "Authorization: Bearer sample",
+        ),
         ("https://api.xiaomimimo.com/v1", "api-key: sample"),
         (
             "https://api.xiaomimimo.com.example.com/v1",

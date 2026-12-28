@@ -5,6 +5,8 @@ use crate::{App, Chat};
 use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::thread;
 
+const MEETING: &str = "帮我把这条通知写得更自然：明天 10 点开评审会，请准时参加。";
+
 #[derive(Default)]
 struct Turn {
     question: String,
@@ -40,6 +42,10 @@ impl Conversation {
         chat.set_streaming(self.generating);
         chat.set_stopped(!self.generating && self.turns.last().is_some_and(|turn| !turn.done));
         chat.set_error(self.error.as_str().into());
+        chat.set_suggest_shorter(
+            !self.generating
+                && matches!(self.turns.as_slice(), [turn] if turn.done && turn.question == MEETING),
+        );
     }
     fn rows(&self, visible: ModelRc<SharedString>) -> ModelRc<SharedString> {
         // New turns append a pair and a new chat clears the list. Between
@@ -134,18 +140,19 @@ impl State {
                 self.language.chat.stop(ui);
             }
             "next" => self.next_mode(ui),
-            "meeting" | "summary" if !ui.get_query().is_empty() => {
-                self.toast(ui, "请先处理输入框里的草稿")
-            }
-            "meeting" | "summary" if ui.get_query().is_empty() => {
-                self.replace_input(
-                    ui,
-                    if action == "meeting" {
-                        "请帮我润色下面的会议通知，保留时间和地点。\n"
-                    } else {
-                        "请将下面的内容总结为三个要点。\n"
-                    },
-                );
+            "meeting" | "report" | "summary" | "shorter" => {
+                // Suggestions only fill the composer. Sending is always explicit.
+                if !ui.get_query().is_empty() || ui.get_composing() {
+                    self.toast(ui, "请先处理输入框里的草稿");
+                    return;
+                }
+                let draft = match action {
+                    "meeting" => MEETING,
+                    "report" => "怎么快速找到最近的报告？",
+                    "shorter" => "再简短一些",
+                    _ => "请将下面的内容总结为三个要点。\n",
+                };
+                self.replace_input(ui, draft);
             }
             "send" | "retry" if !self.language.chat.generating && !ui.get_composing() => {
                 let retry = action == "retry";

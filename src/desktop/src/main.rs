@@ -15,6 +15,17 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSDictionary, NSNumber, NSString, NSUserDefaults};
+        // The launcher restores its own state. Never replay stale AppKit windows.
+        let defaults = NSDictionary::<NSString, objc2::runtime::AnyObject>::from_slices(
+            &[&*NSString::from_str("ApplePersistenceIgnoreState")],
+            &[&*NSNumber::new_bool(true)],
+        );
+        // SAFETY: NSString keys and NSNumber values are property list types.
+        unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
+    }
     let login = std::env::args_os().skip(1).eq(["--login"]);
     // Initialize the UI backend's process DPI policy before creating any HWND.
     let app = components::window()?;

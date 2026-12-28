@@ -1,5 +1,10 @@
-//! Only monitor after opt-in, only while the panel is visible. Use public
-//! automation interfaces of running players, never private MediaRemote APIs.
+//! Only monitor after opt-in, only while the panel is visible.
+#[path = "netease.rs"]
+mod netease;
+#[path = "now_playing.rs"]
+mod now_playing;
+#[path = "system_media.rs"]
+mod system_media;
 use crate::{App, MediaInfo};
 use slint::ComponentHandle;
 use std::{
@@ -14,16 +19,50 @@ use std::{
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 struct Track {
+    #[serde(skip)]
+    cover: Option<Arc<now_playing::Cover>>,
     player: String,
     id: String,
     title: String,
     artist: String,
     playing: bool,
+    #[serde(default)]
+    permission: bool,
+    #[serde(default = "available")]
+    can_play: bool,
+    #[serde(default = "available")]
+    can_prev: bool,
+    #[serde(default = "available")]
+    can_next: bool,
 }
 
+impl Track {
+    fn into_info(self) -> MediaInfo {
+        MediaInfo {
+            active: true,
+            system_control: self.player == system_media::ID,
+            title: self.title.into(),
+            artist: self.artist.into(),
+            playing: self.playing,
+            can_play: self.can_play,
+            can_next: self.can_next,
+            can_prev: self.can_prev,
+            needs_access: self.permission,
+            cover: self.cover.as_ref().map(|c| c.image()).unwrap_or_default(),
+        }
+    }
+
+    fn same_item(&self, other: &Self) -> bool {
+        self.player == other.player
+            && self.id == other.id
+            && self.title == other.title
+            && self.artist == other.artist
+    }
+}
 #[derive(Default)]
 pub struct Controller {
     worker: Option<Worker>,
+    recent: Arc<Mutex<system_media::Recent>>,
     armed: Option<(String, Track)>,
 }
 struct Worker {
@@ -37,16 +76,85 @@ impl Drop for Worker {
     }
 }
 
-fn player(action: Option<(&str, &Track)>) -> Result<Option<Track>, ()> {
-    // Do not create a script process at all when there is no eligible player.
-    let running = objc2::rc::autoreleasepool(|_| {
-        ["com.apple.Music", "com.spotify.client"].iter().any(|id| {
-            let name = objc2_foundation::NSString::from_str(id);
-            !objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(&name)
-                .is_empty()
-        })
-    });
-    if !running {
+fn available() -> bool {
+    true
+}
+
+fn running(id: &str) -> Option<i32> {
+    objc2::rc::autoreleasepool(|_| {
+        let name = objc2_foundation::NSString::from_str(id);
+        let apps =
+            objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(&name);
+        (!apps.is_empty()).then(|| apps.objectAtIndex(0).processIdentifier())
+    })
+}
+
+fn player(
+    recent: &Mutex<system_media::Recent>,
+    action: Option<(&str, &Track)>,
+) -> Result<Option<Track>, ()> {
+    if let Some((key, t)) = action {
+        if t.player == now_playing::ID {
+            return now_playing::send(key, t);
+        }
+    } else if let Some(t) = now_playing::current() {
+        return Ok(Some(t));
+    }
+    fallback(recent, action)
+}
+fn fallback(
+    recent: &Mutex<system_media::Recent>,
+    action: Option<(&str, &Track)>,
+) -> Result<Option<Track>, ()> {
+    let netease = running(netease::ID);
+    // Never reroute a queued click to whichever player became active later.
+    if let Some((key, target)) = action {
+        if target.player == system_media::ID {
+            let current = player(recent, None)?;
+            if current.as_ref() == Some(target) && !target.permission {
+                system_media::send(key)?;
+            }
+            return Ok(current);
+        }
+        if target.player == netease::ID {
+            let Some(pid) = netease.filter(|p| p.to_string() == target.id) else {
+                return Ok(None);
+            };
+            netease::session(pid, action)?;
+            std::thread::sleep(Duration::from_millis(120));
+            return player(recent, None);
+        }
+        return scripted(action);
+    }
+    let system = recent.lock().unwrap().session();
+    if let Some((t, true)) = system {
+        return Ok(Some(t));
+    }
+    let music = scripted(None);
+    if music
+        .as_ref()
+        .is_ok_and(|m| m.as_ref().is_some_and(|t| t.playing))
+    {
+        return music;
+    }
+    let native = netease.map(|pid| netease::session(pid, None));
+    if let Some(Ok(t)) = &native {
+        if t.playing {
+            return Ok(Some(t.clone()));
+        }
+    }
+    if let Some((t, _)) = system {
+        return Ok(Some(t));
+    }
+    let Some(native) = native else { return music };
+    match (music, native) {
+        (Ok(Some(t)), other) if !other.as_ref().is_ok_and(|v| v.playing) => Ok(Some(t)),
+        (_, v) => v.map(Some),
+    }
+}
+
+fn scripted(action: Option<(&str, &Track)>) -> Result<Option<Track>, ()> {
+    if running("com.apple.Music").is_none() && running("com.spotify.client").is_none() {
         return Ok(None);
     }
     let mut script = Command::new("/usr/bin/osascript");
@@ -82,15 +190,23 @@ impl Controller {
             actions,
         });
         let weak = ui.as_weak();
+        let recent = self.recent.clone();
         std::thread::spawn(move || {
             let mut action = None;
-            let mut previous = Ok(None);
+            let mut previous: Result<Option<Track>, ()> = Ok(None);
             while active.load(Ordering::Acquire) {
-                let result = player(
+                let mut result = player(
+                    &recent,
                     action
                         .as_ref()
                         .map(|(s, t): &(String, Track)| (s.as_str(), t)),
                 );
+                if let (Ok(Some(t)), Ok(Some(old))) = (&mut result, &previous)
+                    && t.same_item(old)
+                    && t.cover.is_none()
+                {
+                    t.cover = old.cover.clone();
+                }
                 if result != previous {
                     previous = result.clone();
                     let active = active.clone();
@@ -104,19 +220,16 @@ impl Controller {
                         }
                         let track = result.unwrap_or(None);
                         *shown.lock().unwrap() = track.clone();
-                        ui.set_media(track.map_or_else(MediaInfo::default, |t| MediaInfo {
-                            active: true,
-                            title: t.title.into(),
-                            artist: t.artist.into(),
-                            playing: t.playing,
-                            can_play: true,
-                            can_next: true,
-                            can_prev: true,
-                            ..Default::default()
-                        }));
+                        ui.set_media(track.map_or_else(MediaInfo::default, Track::into_info));
                     });
                 }
-                let delay = if previous.is_err() { 15 } else { 3 };
+                let delay = if previous.is_err() {
+                    15
+                } else if matches!(&previous,Ok(Some(t)) if t.player==now_playing::ID) {
+                    1
+                } else {
+                    3
+                };
                 action = match rx.recv_timeout(Duration::from_secs(delay)) {
                     Ok(a) => Some(a),
                     Err(RecvTimeoutError::Timeout) => None,
@@ -132,6 +245,13 @@ impl Controller {
             self.armed = None;
             return;
         };
+        if track.permission {
+            if name == "media-access" {
+                let _ = Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").status();
+            }
+            self.armed = None;
+            return;
+        }
         if let Some(action) = name.strip_prefix("media-down-") {
             self.armed = Some((action.into(), track));
         } else if let Some(action) = name.strip_prefix("media-") {
@@ -156,11 +276,16 @@ mod tests {
     fn stale_actions_never_control_a_different_track() {
         let (actions, rx) = mpsc::channel();
         let track = Track {
+            cover: None,
             player: "sample".into(),
             id: "a".into(),
             title: "曲目".into(),
             artist: String::new(),
             playing: true,
+            permission: false,
+            can_play: true,
+            can_prev: true,
+            can_next: true,
         };
         let shown = Arc::new(Mutex::new(Some(track.clone())));
         let mut controller = Controller {

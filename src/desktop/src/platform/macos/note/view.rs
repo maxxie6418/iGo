@@ -14,20 +14,23 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSColor, NSEvent,
-    NSEventModifierFlags as Mods, NSPasteboard, NSPasteboardType, NSPasteboardTypeRTF,
+    NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSBezierPath, NSColor, NSEvent,
+    NSEventModifierFlags as Mods, NSFont, NSPasteboard, NSPasteboardType, NSPasteboardTypeRTF,
     NSPasteboardTypeString, NSResponder, NSText, NSTextDelegate, NSTextInputClient, NSTextView,
     NSTextViewDelegate, NSView,
 };
 use objc2_foundation::{
-    NSAttributedString, NSMutableAttributedString, NSNotification, NSObject, NSObjectProtocol,
-    NSPoint, NSRange, NSRect, NSSize, NSString,
+    NSArray, NSAttributedString, NSMutableAttributedString, NSNotification, NSObject,
+    NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
 };
 use slint::ComponentHandle;
 use std::cell::{Cell, RefCell};
 
 pub(super) struct Context {
     ui: slint::Weak<App>,
+    tasks: RefCell<Vec<(usize, bool)>>,
+    clocks: RefCell<Vec<(usize, String, String)>>,
+    layout_width: Cell<f64>,
     length: Cell<Option<usize>>,
     // Preserve just the selected fragment, not a second copy of a long note.
     preedit: RefCell<Option<Retained<NSAttributedString>>>,
@@ -50,6 +53,7 @@ define_class!(
             self.setNeedsDisplay(true);
             if !self.composing() {
                 self.ivars().length.set(None);
+                self.ivars().layout_width.set(0.);
                 self.ivars().preedit.take();
                 self.post("note-changed");
             }
@@ -79,8 +83,21 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw(&self, rect: NSRect) {
+            // NSTextView clips drawing to the text container. Restore the
+            // original graphics state before painting the reminder margin.
+            objc2_app_kit::NSGraphicsContext::saveGraphicsState_class();
             // SAFETY: Forward the unmodified drawing request to NSTextView.
             let _: () = unsafe { msg_send![super(self), drawRect: rect] };
+            objc2_app_kit::NSGraphicsContext::restoreGraphicsState_class();
+            if !self.composing() {
+                self.draw_tasks(rect);
+                for (offset, _, caption) in self.ivars().clocks.borrow().iter() {
+                    let Some(y) = self.clock_y(*offset) else { continue };
+                    if y + 22. >= rect.origin.y && y <= rect.origin.y + rect.size.height {
+                        self.draw_clock(y, caption);
+                    }
+                }
+            }
             if self.string().length() == 0 && !self.composing() {
                 let origin = self.textContainerOrigin();
                 let attrs = Face::default().attributes(&NSColor::secondaryLabelColor());
@@ -121,6 +138,15 @@ define_class!(
             }
             if !self.composing() {
                 let point = self.convertPoint_fromView(event.locationInWindow(), None);
+                if (self.clock_x()..self.clock_x()+92.).contains(&point.x) {
+                    for (offset,id,_) in self.ivars().clocks.borrow().iter(){
+                        if self.clock_y(*offset).is_some_and(|y|(y..y+22.).contains(&point.y)){
+                            let op=format!("alarm:edit:{id}");
+                            let _=self.ivars().ui.upgrade_in_event_loop(move |ui|ui.invoke_command(op.into()));
+                            return;
+                        }
+                    }
+                }
                 let x = point.x - self.textContainerOrigin().x;
                 if (3.0..=24.0).contains(&x) {
                     let index = self.characterIndexForInsertionAtPoint(point).min(self.string().length());
@@ -160,6 +186,9 @@ impl NoteView {
     ) -> Result<Retained<Self>, String> {
         let this = Self::alloc(mtm).set_ivars(Context {
             ui: ui.as_weak(),
+            tasks: RefCell::default(),
+            clocks: RefCell::default(),
+            layout_width: Cell::default(),
             length: Cell::default(),
             preedit: RefCell::default(),
         });
@@ -213,6 +242,257 @@ impl NoteView {
         Ok(view)
     }
 
+    // Keep the accessible plain-text checkbox in the RTF. TextKit's temporary
+    // attributes affect display only and do not create undo transactions.
+    fn style_tasks(&self, text: &str) {
+        use objc2_app_kit::{NSForegroundColorAttributeName, NSStrikethroughStyleAttributeName};
+        use objc2_foundation::NSNumber;
+        if self.composing() {
+            return;
+        }
+        let mut tasks = self.ivars().tasks.borrow_mut();
+        if tasks.is_empty() && !text.contains(['☑', '☐']) {
+            return;
+        }
+        // SAFETY: Original TextKit layout manager, immutable system keys.
+        let Some(layout) = (unsafe { self.layoutManager() }) else {
+            return;
+        };
+        let (fg, strike) = unsafe {
+            (
+                NSForegroundColorAttributeName,
+                NSStrikethroughStyleAttributeName,
+            )
+        };
+        let all = NSRange::new(0, self.string().length());
+        layout.removeTemporaryAttribute_forCharacterRange(fg, all);
+        layout.removeTemporaryAttribute_forCharacterRange(strike, all);
+        tasks.clear();
+        let mut pos = 0;
+        for line in text.split('\n') {
+            let len = line.encode_utf16().count();
+            if let Marker::Task(done) = Marker::parse(line) {
+                tasks.push((pos, done));
+                // SAFETY: The two-character task prefix and remaining range
+                // were measured in UTF-16 on this same unmodified string.
+                unsafe {
+                    layout.addTemporaryAttribute_value_forCharacterRange(
+                        fg,
+                        &NSColor::clearColor(),
+                        NSRange::new(pos, 1),
+                    );
+                    if done && len > 2 {
+                        let body = NSRange::new(pos + 2, len - 2);
+                        layout.addTemporaryAttribute_value_forCharacterRange(
+                            strike,
+                            &NSNumber::new_i32(1),
+                            body,
+                        );
+                        layout.addTemporaryAttribute_value_forCharacterRange(
+                            fg,
+                            &NSColor::secondaryLabelColor(),
+                            body,
+                        );
+                    }
+                }
+            }
+            pos += len + 1;
+        }
+        self.setNeedsDisplay(true);
+    }
+
+    fn draw_tasks(&self, rect: NSRect) {
+        let x = self.textContainerOrigin().x + 5.;
+        if rect.origin.x > x + 15. {
+            return;
+        }
+        let Ok(tasks) = self.ivars().tasks.try_borrow() else {
+            return;
+        };
+        if tasks.is_empty() {
+            return;
+        }
+        // SAFETY: Both components belong to this view's native text system.
+        let (Some(layout), Some(container)) =
+            (unsafe { (self.layoutManager(), self.textContainer()) })
+        else {
+            return;
+        };
+        let mut visible = rect;
+        visible.origin.y -= self.textContainerOrigin().y;
+        visible.origin.x = 0.;
+        visible.size.width = container.size().width;
+        let glyphs = layout.glyphRangeForBoundingRect_inTextContainer(visible, &container);
+        // SAFETY: The range comes from this layout manager. No output range needed.
+        let range = unsafe {
+            layout.characterRangeForGlyphRange_actualGlyphRange(glyphs, std::ptr::null_mut())
+        };
+        for &(offset, done) in &tasks[tasks.partition_point(|t| t.0 < range.location)..] {
+            if offset >= range.end() {
+                break;
+            }
+            let Some(top) = self.clock_y(offset) else {
+                continue;
+            };
+            let y = top + 4.;
+            let bounds = NSRect::new(NSPoint::new(x + 0.75, y + 0.75), NSSize::new(13.5, 13.5));
+            let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, 3.25, 3.25);
+            path.setLineWidth(1.5);
+            if done {
+                NSColor::systemBlueColor().setFill();
+                path.fill();
+                NSColor::systemBlueColor().setStroke();
+                path.stroke();
+                NSColor::whiteColor().setStroke();
+                let tick = NSBezierPath::bezierPath();
+                tick.setLineWidth(1.6);
+                tick.moveToPoint(NSPoint::new(x + 3.5, y + 7.5));
+                tick.lineToPoint(NSPoint::new(x + 6.5, y + 10.5));
+                tick.lineToPoint(NSPoint::new(x + 11.5, y + 4.5));
+                tick.stroke();
+            } else {
+                NSColor::secondaryLabelColor().setStroke();
+                path.stroke();
+            }
+        }
+    }
+
+    fn clock_y(&self, offset: usize) -> Option<f64> {
+        if offset >= self.string().length() {
+            return None;
+        }
+        // SAFETY: The view owns its original text system. Use document
+        // coordinates even while reparenting the editor or drawing off screen.
+        let layout = unsafe { self.layoutManager() }?;
+        let glyph = layout.glyphIndexForCharacterAtIndex(offset);
+        if glyph >= layout.numberOfGlyphs() {
+            return None;
+        }
+        // SAFETY: The glyph exists and the output range is optional.
+        let line = unsafe {
+            layout.lineFragmentRectForGlyphAtIndex_effectiveRange(glyph, std::ptr::null_mut())
+        };
+        Some(self.textContainerOrigin().y + line.origin.y + 1.)
+    }
+
+    fn clock_x(&self) -> f64 {
+        self.bounds().size.width - self.textContainerOrigin().x - 5. - 92.
+    }
+
+    fn draw_clock(&self, y: f64, caption: &str) {
+        use objc2_app_kit::{NSFontAttributeName, NSForegroundColorAttributeName};
+        let x = self.clock_x();
+        let chip = NSRect::new(NSPoint::new(x, y), NSSize::new(92., 22.));
+        let ink = if caption == "已到时" {
+            NSColor::systemRedColor()
+        } else {
+            NSColor::systemBlueColor()
+        };
+        let dark = self
+            .ivars()
+            .ui
+            .upgrade()
+            .is_some_and(|ui| ui.global::<crate::Palette>().get_dark());
+        if dark {
+            NSColor::colorWithSRGBRed_green_blue_alpha(0.16, 0.23, 0.32, 1.).setFill();
+        } else {
+            NSColor::colorWithSRGBRed_green_blue_alpha(0.906, 0.961, 1., 1.).setFill();
+        }
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(chip, 6., 6.).fill();
+        let font = NSFont::monospacedDigitSystemFontOfSize_weight(
+            if caption.chars().count() > 8 {
+                10.
+            } else {
+                12.
+            },
+            0.23,
+        );
+        // SAFETY: Immutable AppKit keys and values, used for display only.
+        let label = unsafe {
+            let attrs = document::Attributes::from_slices(
+                &[NSFontAttributeName, NSForegroundColorAttributeName],
+                &[&font, &ink],
+            );
+            NSAttributedString::initWithString_attributes(
+                NSAttributedString::alloc(),
+                &NSString::from_str(caption),
+                Some(&attrs),
+            )
+        };
+        let size = label.size();
+        label.drawAtPoint(NSPoint::new(
+            x + 47. - size.width / 2.,
+            y + 11. - size.height / 2.,
+        ));
+        ink.setStroke();
+        let path = NSBezierPath::bezierPath();
+        path.appendBezierPathWithOvalInRect(NSRect::new(
+            NSPoint::new(x + 7., y + 6.),
+            NSSize::new(10., 10.),
+        ));
+        path.moveToPoint(NSPoint::new(x + 12., y + 8.));
+        path.lineToPoint(NSPoint::new(x + 12., y + 11.));
+        path.lineToPoint(NSPoint::new(x + 14., y + 12.));
+        path.moveToPoint(NSPoint::new(x + 79., y + 10.));
+        path.lineToPoint(NSPoint::new(x + 82., y + 13.));
+        path.lineToPoint(NSPoint::new(x + 85., y + 10.));
+        path.stroke();
+    }
+
+    pub(super) fn update_layout(&self, detached: bool) {
+        let inset = if detached {
+            NSSize::new(13., 11.)
+        } else {
+            NSSize::new(14., 15.)
+        };
+        if self.textContainerInset() != inset {
+            self.setTextContainerInset(inset);
+            self.ivars().layout_width.set(0.);
+        }
+        self.reserve_clocks();
+    }
+
+    // Exclude only the first line alongside each reminder. Never mutate the
+    // stored paragraph attributes, undo history or selection for a countdown.
+    fn reserve_clocks(&self) {
+        let width = self.bounds().size.width;
+        if self.composing() || self.ivars().layout_width.replace(width) == width {
+            return;
+        }
+        // SAFETY: This view owns its original TextKit container.
+        let Some(container) = (unsafe { self.textContainer() }) else {
+            return;
+        };
+        let origin = self.textContainerOrigin();
+        let mut paths = Vec::new();
+        container.setExclusionPaths(&NSArray::new());
+        for (offset, _, _) in self.ivars().clocks.borrow().iter() {
+            if let Some(y) = self.clock_y(*offset) {
+                let rect = NSRect::new(
+                    NSPoint::new(self.clock_x() - origin.x - 2., y - origin.y),
+                    NSSize::new(104., 16.),
+                );
+                paths.push(NSBezierPath::bezierPathWithRect(rect));
+                // Earlier paragraphs may wrap, so resolve the next offset
+                // after TextKit has applied the preceding exclusion.
+                container.setExclusionPaths(&NSArray::from_retained_slice(&paths));
+            }
+        }
+    }
+    pub(super) fn set_clocks(&self, values: Vec<(usize, String, String)>) {
+        let old = self.ivars().clocks.borrow();
+        let moved = !old.iter().map(|c| c.0).eq(values.iter().map(|c| c.0));
+        let changed = *old != values;
+        drop(old);
+        if changed {
+            self.ivars().clocks.replace(values);
+            self.setNeedsDisplay(true);
+        }
+        if moved {
+            self.ivars().layout_width.set(0.);
+        }
+        self.reserve_clocks();
+    }
     fn post(&self, name: &'static str) {
         let _ = self
             .ivars()
@@ -291,7 +571,9 @@ impl NoteView {
         if let Some(length) = cached.get() {
             return length;
         }
-        let length = crate::platform::note_common::length(&self.string().to_string());
+        let text = self.string().to_string();
+        self.style_tasks(&text);
+        let length = crate::platform::note_common::length(&text);
         cached.set(Some(length));
         length
     }
@@ -445,6 +727,20 @@ impl NoteView {
         let cmd = flags == Mods::Command;
         let plain = flags.is_empty();
         let action = match code {
+            48 if flags == Mods::Shift
+                && self
+                    .ivars()
+                    .ui
+                    .upgrade()
+                    .is_some_and(|ui| !ui.get_detached()) =>
+            {
+                if let Some(win) = self.window()
+                    && let Some(parent) = win.contentView()
+                {
+                    win.makeFirstResponder(Some(&parent));
+                }
+                "note-input"
+            }
             48 if plain => "note-next",
             97 if plain => "note-tools",
             122 if plain => "settings",

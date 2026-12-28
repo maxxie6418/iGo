@@ -2,7 +2,10 @@ import { Palette, Metrics, IconButton, PanelScroll as ScrollView } from "shared.
 import { FileGlyph } from "preview.slint";
 export struct Entry {
     id: string, label: string, icon: image, favorite: bool, missing: bool,
-    hint: string, compact-hint: string, location: string, slot: int, file: bool, folder: bool, file-stamp: string, file-badge: string
+    hint: string, compact-hint: string, location: string, slot: int, file: bool, folder: bool, file-stamp: string, file-badge: string, file-date: string,
+    before-match: string, match-text: string, after-match: string,
+    hint-prefix: string, hint-match: string, hint-suffix: string,
+    compact-prefix: string, compact-match: string, compact-suffix: string,
 }
 
 // Keep the passive hover preview bounded. F2 exposes the entire value even
@@ -79,6 +82,37 @@ export component Caption inherits Rectangle {
     }
 }
 
+// Keep arbitrary paths as plain text. Each run elides within the remaining space.
+component ResultLine inherits Rectangle {
+    in property <string> value;
+    in property <string> prefix;
+    in property <string> matched;
+    in property <string> suffix;
+    in property <length> size;
+    in property <int> weight: 400;
+    in property <color> tint;
+    in property <bool> centered;
+    if root.matched == "" || root.centered : Text {
+        width: parent.width; height: parent.height;
+        text: root.value; color: root.tint; font-size: root.size; font-weight: root.weight;
+        overflow: elide; vertical-alignment: center; horizontal-alignment: root.centered ? center : left;
+    }
+    if root.matched != "" && !root.centered : Rectangle {
+        before := Text {
+            x: 0; width: root.prefix == "" ? 0px : min(parent.width, self.preferred-width);
+            text: root.prefix; color: root.tint; font-size: root.size; font-weight: root.weight; overflow: elide;
+        }
+        mark := Text {
+            x: before.width; width: min(parent.width - self.x, self.preferred-width);
+            text: root.matched; color: Palette.accent; font-size: root.size; font-weight: 650; overflow: elide;
+        }
+        Text {
+            x: mark.x + mark.width; width: parent.width - self.x;
+            text: root.suffix; color: root.tint; font-size: root.size; font-weight: root.weight; overflow: elide;
+        }
+    }
+}
+
 // Capture the identity on press. An asynchronous directory refresh can reuse the row.
 export component Choice inherits Rectangle {
     in property <Entry> entry;
@@ -117,10 +151,12 @@ export component Choice inherits Rectangle {
     accessible-role: button;
     accessible-label: entry.label + (root.two-lines ? " " + root.entry.hint : "");
     accessible-action-default => {root.action("open",root.entry.id);}
-    Rectangle {
+    private property <bool> compact-grid: root.tile && root.height <= 69px;
+    private property <length> tile-gap: root.two-lines ? 2px : root.compact-grid ? 3px : 5px;
+    glyph := Rectangle {
         x: root.tile ? (parent.width - self.width) / 2 : 10px;
-        y: root.tile ? (root.two-lines ? 2px : (parent.height - self.height - 24px) / 2) : (parent.height - self.height) / 2;
-        width: root.tile ? (root.height <= 69px ? 34px : 36px) : 31px; height: self.width;
+        y: (parent.height - self.height - (root.tile ? root.tile-gap + (root.two-lines ? 27px : 19.5px) : 0px)) / 2;
+        width: root.tile ? (root.compact-grid ? 34px : 36px) : root.entry.file ? 31px : 27px; height: self.width;
         if root.entry.icon.width > 0 : Image {
             source: root.entry.icon; width: parent.width; height: parent.height; image-fit: contain;
         }
@@ -147,23 +183,32 @@ export component Choice inherits Rectangle {
                 source: @image-url("icons/apps.svg"); }
         }
     }
-    title := Text {
-        x: root.tile ? 4px : root.entry.file ? 52px : 51px;
-        width: parent.width - self.x - (root.tile ? 4px : root.entry.file || root.adding ? 44px : 74px);
-        y: root.tile ? (root.two-lines ? 38px : parent.height / 2 + 10px) : root.entry.hint == "" ? 0px : 2px;
-        height: root.tile ? 18px : root.entry.hint == "" ? parent.height : 22px;
-        text: root.entry.label; overflow: elide; wrap: no-wrap;
-        horizontal-alignment: root.tile ? center : left; vertical-alignment: center;
-        color: root.entry.missing ? Palette.muted : root.selected || (root.add && root.reveal) ? Palette.accent :
-            root.add ? Palette.muted : Palette.ink;
-        font-size: root.tile ? (root.two-lines ? 12px : 13px) : 14px; font-weight: root.tile ? 400 : 500;
+    private property <bool> dated: root.entry.file && !root.previewing && root.entry.file-date != "";
+    if root.dated : Text {
+        x: parent.width - 128px; width: 80px; text: root.entry.file-date;
+        color: Palette.muted; font-size: 12px; horizontal-alignment: right;
     }
-    if root.two-lines : Text {
-        x: root.tile ? 3px : title.x; y: root.tile ? 54px : 24px; height: root.tile ? 15px : 18px;
-        width: root.tile ? parent.width - 6px : title.width;
-        horizontal-alignment: root.tile ? center : left;
-        text: root.previewing && root.entry.file && root.entry.compact-hint != "" ? root.entry.compact-hint : root.entry.hint;
-        font-size: root.tile ? 11px : 12px; color: Palette.muted; overflow: elide;
+    title := ResultLine {
+        x: root.tile ? 4px : glyph.x + glyph.width + 10px;
+        width: parent.width - self.x - (root.tile ? 4px : root.dated ? 128px : root.entry.file || root.adding ? 48px : 86px);
+        y: root.tile ? glyph.y + glyph.height + root.tile-gap : root.two-lines ? (parent.height - 40px) / 2 : parent.height == 51px ? -1px : 0px;
+        height: root.tile ? (root.two-lines ? 16px : 19.5px) : root.two-lines ? 21px : parent.height;
+        value: root.entry.label; centered: root.tile;
+        prefix: root.entry.before-match; matched: root.entry.match-text; suffix: root.entry.after-match;
+        tint: root.entry.missing ? Palette.muted : (root.tile && root.selected) || (root.add && root.reveal) ? Palette.accent :
+            root.add ? Palette.muted : Palette.ink;
+        size: root.tile ? (root.two-lines ? 12px : 13px) : 14px; weight: root.tile ? 400 : 500;
+    }
+    if root.two-lines : ResultLine {
+        private property <bool> compact: root.previewing && root.entry.file && root.entry.compact-hint != "";
+        x: root.tile ? 3px : title.x; y: root.tile ? parent.height - 14px : title.y + title.height + 1px;
+        height: root.tile ? 13px : 18px; width: root.tile ? parent.width - 6px : title.width;
+        centered: root.tile;
+        value: self.compact ? root.entry.compact-hint : root.entry.hint;
+        prefix: self.compact ? root.entry.compact-prefix : root.entry.hint-prefix;
+        matched: self.compact ? root.entry.compact-match : root.entry.hint-match;
+        suffix: self.compact ? root.entry.compact-suffix : root.entry.hint-suffix;
+        size: root.tile ? 11px : 12px; tint: Palette.muted;
     }
     if root.number > 0 : Text {
         x: parent.width - 19px; y: 5px; text: root.number; font-size: 11px; color: Palette.subtle;
@@ -197,7 +242,7 @@ export component Choice inherits Rectangle {
         double-clicked => {if root.repeat-target && root.previewing && root.same-target {root.action("open",root.entry.id);}}
     }
     star := TouchArea {
-        x: parent.width - 65px; width: 30px; height: 32px;
+        x: parent.width - 76px; width: 28px; height: 32px;
         enabled: !root.tile && !root.entry.file && !root.adding;
         mouse-cursor: pointer;
         pointer-event(e) => { if e.kind == PointerEventKind.down {root.capture-target();} }
@@ -209,7 +254,7 @@ export component Choice inherits Rectangle {
         }
     }
     more := TouchArea {
-        x: parent.width - 35px; width: 30px; height: 32px;
+        x: parent.width - 38px; width: 28px; height: 32px;
         enabled: !root.tile && !root.adding; mouse-cursor: pointer;
         pointer-event(e) => { if e.kind == PointerEventKind.down {root.capture-target();} }
         clicked => {if root.same-target {root.action("menu",root.entry.id);}}

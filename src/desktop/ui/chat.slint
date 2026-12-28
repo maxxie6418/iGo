@@ -5,6 +5,7 @@ export global Chat {
     in-out property <[string]> messages;
     in-out property <bool> streaming;
     in-out property <bool> stopped;
+    in-out property <bool> suggest-shorter;
     in-out property <string> model;
     in-out property <string> error;
     in-out property <length> offset;
@@ -29,8 +30,8 @@ component ChatAction inherits Rectangle {
     private property <color> ink: outlined && hit.has-hover ? Palette.accent :
         (primary || outlined) ? Palette.text : Palette.muted;
     if !outlined : Image {
-        x: 6px; y: (parent.height - self.height) / 2;
-        width: root.primary ? 14px : 18px; height: self.width;
+        x: root.primary ? 7px : 8px; y: (parent.height - self.height) / 2;
+        width: root.primary ? 14px : 16px; height: self.width;
         source: root.icon; colorize: root.ink;
     }
     Text {
@@ -50,17 +51,17 @@ component ChatAction inherits Rectangle {
 
 export component ChatBar inherits Rectangle {
     ChatAction {
-        x: -6px; y: 4px; width: 70px; height: 24px;
+        x: -6px; y: 3px; width: 70px; height: 24px;
         icon: @image-url("icons/plus.svg");
         label: "新对话"; primary: true;
         clicked => { Chat.request("new"); }
     }
     Rectangle {
         x: 72px; y: 6px; width: min(240px, model-name.preferred-width + 14px); height: 19px;
-        background: Palette.hover; border-radius: 5px;
+        background: Chat.model == "" ? Palette.hover : Palette.light; border-radius: 5px;
         model-name := Text {
             width: parent.width - 10px; overflow: elide; text: Chat.model == "" ? "配置模型" : Chat.model; font-size: 11px; font-weight: 500;
-            color: Palette.muted;
+            color: Chat.model == "" ? Palette.muted : Palette.accent;
             horizontal-alignment: center; vertical-alignment: center;
         }
         TouchArea {mouse-cursor: pointer; clicked=>{ Chat.request("setup"); }}
@@ -86,9 +87,9 @@ component ChatRow inherits Rectangle {
     private property <bool> retryable: last && Chat.stopped;
     private property <length> body-height: max(user || copyable || retryable ? 23px : 30px,
         placeholder ? status.preferred-height : paragraph.preferred-height);
-    private property <length> question-width: min(parent-width * 0.85, measure.preferred-width + 25px);
+    private property <length> question-width: min(parent-width * 0.85, measure.preferred-width + 24px);
     in property <length> parent-width;
-    height: body-height + (user ? 14px : copyable || retryable ? 34px : 3px);
+    height: body-height + (user ? 14px : copyable || retryable ? 32px : 0px);
     measure := Text {
         visible: false; text: root.user ? root.message : ""; font-size: 14px;
     }
@@ -110,12 +111,12 @@ component ChatRow inherits Rectangle {
     paragraph := TextInput {
         visible: !root.placeholder;
         x: root.user ? root.parent-width - root.question-width + 12px : 40px;
-        y: root.user ? 7px : 3px;
+        y: root.user ? 7px : 0px;
         width: root.user ? root.question-width - 24px : root.parent-width - 45px;
         height: root.body-height;
         text: root.message; single-line: false; read-only: true;
         vertical-alignment: top; wrap: word-wrap;
-        font-size: 14px; line-height-factor: 1.23;
+        font-size: 14px; line-height-factor: Platform.os == OperatingSystemType.macos ? 1.17 : 1.23;
         color: root.user ? Palette.ink : Palette.text;
         selection-background-color: Palette.accent; selection-foreground-color: Palette.panel;
         key-pressed(event) => {
@@ -177,17 +178,22 @@ export component ChatBody inherits Rectangle {
                 height: 78px;
                 Avatar { x: 0px; y: 0px; }
                 Text {
-                    x: 40px; y: 0px; height: 30px;
-                    text: Chat.model == "" ? "先配置模型，即可开始对话。" : "想问点什么？";
+                    x: 40px; y: 0px; height: 23px;
+                    text: Chat.model == "" ? "先配置模型，即可开始对话。" : "想问点什么？可以试试下面的示例。";
                     color: Palette.text; font-size: 14px; vertical-alignment: center;
                 }
                 ChatAction {
-                    x: 40px; y: 42px; width: 102px; height: 36px;
+                    x: 42px; y: 42px; width: 102px; height: 36px;
                     label: Chat.model == "" ? "配置模型" : "润色会议通知"; outlined: true;
                     clicked => { Chat.request(Chat.model == "" ? "setup" : "meeting"); }
                 }
                 if Chat.model != "" : ChatAction {
-                    x: 150px; y: 42px; width: 116px; height: 36px;
+                    x: 152px; y: 42px; width: 115px; height: 36px;
+                    label: "查找最近的报告"; outlined: true;
+                    clicked => { Chat.request("report"); }
+                }
+                if Chat.model != "" : ChatAction {
+                    x: 275px; y: 42px; width: 102px; height: 36px;
                     label: "总结一段文字"; outlined: true;
                     clicked => { Chat.request("summary"); }
                 }
@@ -197,6 +203,14 @@ export component ChatBody inherits Rectangle {
                 user: mod(i, 2) == 0;
                 last: i == Chat.messages.length - 1;
                 message: msg;
+            }
+            if Chat.suggest-shorter : Rectangle {
+                height: 36px;
+                ChatAction {
+                    x: 42px; width: 89px; height: 36px;
+                    label: "再简短一些"; outlined: true;
+                    clicked => { Chat.request("shorter"); }
+                }
             }
             if Chat.error != "" && Chat.messages.length > 0 && Chat.messages[Chat.messages.length - 1] != "" : Text {
                 text: Chat.error; color: Palette.muted; font-size: 13px; wrap: word-wrap;

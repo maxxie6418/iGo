@@ -260,8 +260,20 @@ impl Checks {
         }
     }
     pub fn resolve(&mut self, path: &Path, is_dir: bool) -> Option<(PathBuf, Identity)> {
+        self.resolve_result(path, is_dir)
+            .map(|(path, id, _)| (path, id))
+    }
+    pub fn resolve_result(
+        &mut self,
+        path: &Path,
+        is_dir: bool,
+    ) -> Option<(PathBuf, Identity, Option<std::time::SystemTime>)> {
         let (real, file) = self.check(path, is_dir)?;
-        Some((real, Identity::read(&file)?))
+        Some((
+            real,
+            Identity::read(&file)?,
+            file.metadata().ok().and_then(|m| m.modified().ok()),
+        ))
     }
     // Keep both the file and its parents pinned until the verified path
     // has been consumed. The cached spelling may predate a case-only rename.

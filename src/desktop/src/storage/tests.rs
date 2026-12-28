@@ -519,6 +519,12 @@ fn interaction_settings_round_trip_and_recover_without_changing_panel() {
     first.keys[0] = "F8".into();
     first.hotkey = Some("Ctrl+Alt+J".into());
     first.search_hints = true;
+    assert!(first.show_paths);
+    first.show_paths = false;
+    let old: Interaction = serde_json::from_str(r#"{"show_paths":false}"#).unwrap();
+    assert!(old.show_dock && old.show_menu_bar);
+    first.show_dock = false;
+    first.show_menu_bar = false;
     first.frost = false;
     store.save_interaction(&first).unwrap();
     assert_eq!(
@@ -591,7 +597,10 @@ fn panel_rejects_inconsistent_controls_and_keeps_unknown_versions() {
     let store = &sandbox.0;
     let mut panel = Panel::default();
     assert!(panel.apps && panel.files && panel.translation && panel.chat && panel.note);
-    assert!(!panel.bottom && !panel.status);
+    assert!(!panel.bottom && panel.status);
+    // Layout files from before split mode had no status field.
+    let legacy: Panel = serde_json::from_str(r#"{"bottom":true}"#).unwrap();
+    assert!(legacy.bottom && !legacy.status);
     assert_eq!(panel.engine, Engine::Google);
     panel.bottom = true;
     panel.status = true;
@@ -636,6 +645,7 @@ fn corrupt_primary_is_kept_until_a_verified_replacement_is_saved() {
     let note = br"{\rtf1 old}";
     let panel = Panel {
         bottom: true,
+        status: false,
         ..Default::default()
     };
     let path = store.root.join("note.rtf");

@@ -2,6 +2,8 @@ import { Palette, Metrics, IconButton } from "shared.slint";
 
 export struct MediaInfo {
     active: bool,
+    needs-access: bool,
+    system-control: bool,
     title: string,
     artist: string,
     playing: bool,
@@ -65,7 +67,7 @@ export component Media inherits Rectangle {
             font-family: Metrics.latin-font; font-size: 11px; color: Palette.muted;
             text: root.info.artist; overflow: elide;
         }
-        IconButton {
+        if !root.info.needs-access : IconButton {
             x: 139px; label: "上一首"; art: @image-url("icons/prev.svg");
             disabled: !root.info.can-prev || root.openness < 1;
             opacity: root.info.can-prev ? 1 : 0.52;
@@ -73,7 +75,7 @@ export component Media inherits Rectangle {
             changed disabled => {if self.disabled {root.control("media-cancel-prev");}}
             choose => { root.control("media-prev"); }
         }
-        IconButton {
+        if !root.info.needs-access : IconButton {
             x: 199px; label: "下一首"; art: @image-url("icons/skip.svg");
             disabled: !root.info.can-next || root.openness < 1;
             opacity: root.info.can-next ? 1 : 0.52;
@@ -82,7 +84,21 @@ export component Media inherits Rectangle {
             choose => { root.control("media-next"); }
         }
     }
-    Rectangle {
+    if root.info.needs-access : Rectangle {
+        x: parent.width - self.width; height: Metrics.button;
+        width: Metrics.button + 44px * root.openness;
+        background: Palette.light; border-radius: 6px;
+        if root.compact : Image {width: 16px; height: 16px; source: @image-url("icons/settings.svg"); colorize: Palette.accent;}
+        if !root.compact : Text { text: "去授权"; font-size: 13px; color: Palette.accent; }
+        TouchArea {
+            mouse-cursor: pointer;
+            accessible-role: button;
+            accessible-label: "在系统设置中为 iGo 开启辅助功能";
+            accessible-action-default => {root.control("media-access");}
+            clicked => {root.control("media-access");}
+        }
+    }
+    if !root.info.needs-access : Rectangle {
         x: parent.width - self.width - 30px * root.openness; width: Metrics.button; height: Metrics.button;
         border-radius: self.width / 2;
         background: Palette.ink;
@@ -90,7 +106,7 @@ export component Media inherits Rectangle {
         animate opacity { duration: root.reduced ? 0ms : Metrics.feedback; }
         Image {
             width: 16px; height: 16px; colorize: Palette.panel;
-            source: root.info.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+            source: root.info.system-control ? @image-url("icons/play-pause.svg") : root.info.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
         }
         play := TouchArea {
             enabled: root.info.can-play;
@@ -108,7 +124,7 @@ export component Media inherits Rectangle {
                 }
                 if e.kind == PointerEventKind.cancel {root.control("media-cancel-main");}
             }
-            accessible-label: root.info.playing ? "暂停" : "播放";
+            accessible-label: root.info.system-control ? "播放或暂停" : root.info.playing ? "暂停" : "播放";
             mouse-cursor: pointer;
             clicked => { root.control(root.info.playing ? "media-pause" : "media-play"); }
         }

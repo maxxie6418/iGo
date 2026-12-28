@@ -14,6 +14,11 @@ fn address(engine: Engine, query: &str) -> Result<String, String> {
         Engine::Baidu => "https://www.baidu.com/s?wd=",
         Engine::DuckDuckGo => "https://duckduckgo.com/?q=",
     });
+    encode(&mut url, query);
+    Ok(url)
+}
+
+fn encode(url: &mut String, query: &str) {
     for byte in query.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
             url.push(char::from(byte));
@@ -21,11 +26,29 @@ fn address(engine: Engine, query: &str) -> Result<String, String> {
             write!(url, "%{byte:02X}").expect("writing to String");
         }
     }
-    Ok(url)
 }
 
 pub fn search(engine: Engine, query: &str) -> Result<(), String> {
-    let url = address(engine, query)?;
+    launch(address(engine, query)?)
+}
+
+// Only a deliberate click may put the source text into browser history.
+pub fn google_translate(query: &str, chinese: bool) -> Result<(), String> {
+    let query = query.trim();
+    if query.is_empty() || query.chars().count() > 5000 {
+        return Err("网页版支持 1 至 5000 个字符，请调整原文".into());
+    }
+    let pair = if chinese {
+        "sl=zh-CN&tl=en"
+    } else {
+        "sl=en&tl=zh-CN"
+    };
+    let mut url = format!("https://translate.google.com/?{pair}&op=translate&text=");
+    encode(&mut url, query);
+    launch(url)
+}
+
+fn launch(url: String) -> Result<(), String> {
     #[cfg(test)]
     {
         TEST_URL.set(Some(url));
@@ -104,6 +127,22 @@ fn open(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn google_translation_preserves_direction_and_escapes_text() {
+        for (chinese, pair) in [(true, "sl=zh-CN&tl=en"), (false, "sl=en&tl=zh-CN")] {
+            google_translate("光 &tl=de#", chinese).unwrap();
+            assert_eq!(
+                take_test_url().unwrap(),
+                format!(
+                    "https://translate.google.com/?{pair}&op=translate&text=%E5%85%89%20%26tl%3Dde%23"
+                )
+            );
+        }
+        assert!(google_translate(" ", false).is_err());
+        assert!(google_translate(&"字".repeat(5001), true).is_err());
+        assert!(take_test_url().is_none());
+    }
 
     #[test]
     fn only_the_encoded_query_can_vary_and_no_browser_is_opened() {

@@ -109,6 +109,7 @@ pub(super) struct Schedule {
     timer: Timer,
     popup: Option<Popup>,
     dismissed: HashSet<String>,
+    pub(super) unlinked: HashSet<String>,
     blocked: bool,
     sequence: u64,
 }
@@ -120,8 +121,8 @@ impl Schedule {
             palette.set_dark(dark);
             #[cfg(windows)]
             palette.set_frost(window::popup_frost(&p.sheet, requested));
-            #[cfg(not(windows))]
-            let _ = requested;
+            #[cfg(target_os = "macos")]
+            palette.set_frost(window::set_material(p.sheet.window(), requested));
         }
     }
     pub(super) fn load(store: &Store, warning: &mut String) -> Self {
@@ -153,18 +154,19 @@ impl Schedule {
         let previous = self.items.clone();
         self.items.retain_mut(|entry| {
             let Some((_, text)) = rows.get(&entry.id) else {
-                return false;
+                return self.unlinked.contains(&entry.id);
             };
             entry.text = excerpt(text);
             !entry.text.is_empty()
         });
         self.items
-            .sort_by_key(|entry| (entry.at, rows[&entry.id].0));
-        self.dismissed.retain(|id| rows.contains_key(id));
+            .sort_by_key(|entry| (entry.at, rows.get(&entry.id).map_or(usize::MAX, |r| r.0)));
+        self.dismissed
+            .retain(|id| rows.contains_key(id) || self.unlinked.contains(id));
         if let Some(p) = self.popup.as_mut() {
             if let Some((_, text)) = rows.get(&p.target.id) {
                 p.target.text = excerpt(text)
-            } else {
+            } else if !self.unlinked.contains(&p.target.id) {
                 self.popup = None;
             }
         }
@@ -224,9 +226,32 @@ impl State {
     pub(super) fn has_reminder(&self, id: &str) -> bool {
         self.reminders.items.iter().any(|r| r.id == id)
     }
-    pub(super) fn reconcile_reminders(&mut self, ui: &App, paragraphs: &[(String, String)]) {
+    pub(super) fn reconcile_reminders(
+        &mut self,
+        ui: &App,
+        paragraphs: &[(String, String)],
+        initial: bool,
+    ) {
         if self.reminders.items.is_empty() && self.reminders.popup.is_none() {
             return;
+        }
+        if initial {
+            let ids = self
+                .marks
+                .rows
+                .iter()
+                .map(|row| &row.0)
+                .collect::<HashSet<_>>();
+            let s = &mut self.reminders;
+            s.unlinked = s
+                .items
+                .iter()
+                .filter(|r| !ids.contains(&r.id))
+                .map(|r| r.id.clone())
+                .collect();
+            if !s.unlinked.is_empty() {
+                self.toast(ui, "部分提醒未找到原段落，已保留原提醒");
+            }
         }
         if self.reminders.reconcile(paragraphs) {
             self.persist_reminders();
@@ -270,6 +295,14 @@ impl State {
         self.refresh_reminders(ui);
     }
     pub(super) fn reminder_action(&mut self, ui: &App, message: &str) {
+        if let Some(id) = message.strip_prefix("edit:") {
+            if self.panel.note
+                && let Some(item) = self.reminders.items.iter().find(|r| r.id == id).cloned()
+            {
+                self.edit_reminder(ui, item.id, item.text);
+            }
+            return;
+        }
         if message == "tick" {
             self.refresh_reminders(ui);
             return;
@@ -311,6 +344,9 @@ impl State {
             }
             self.reminders.popup = None;
             self.reminders.dismissed.remove(&entry.id);
+            if op == "remove" {
+                self.reminders.unlinked.remove(&entry.id);
+            }
             self.reminders.items.retain(|r| r.id != entry.id);
             if op != "remove" {
                 self.reminders.items.push(entry);
@@ -338,6 +374,24 @@ impl State {
         let t = now();
         let s = &mut self.reminders;
         s.timer.stop();
+        #[cfg(target_os = "macos")]
+        if self.note.ready && (ui.window().is_visible() || ui.get_detached()) {
+            let mut clocks = Vec::new();
+            if !s.items.is_empty() && self.panel.note {
+                let mut offset = 0;
+                let times: HashMap<_, _> = s.items.iter().map(|r| (&r.id, r.at)).collect();
+                for (id, text) in &self.marks.rows {
+                    if let Some(at) = times.get(id) {
+                        clocks.push((offset, id.clone(), countdown(*at, t)));
+                    }
+                    if clocks.len() == times.len() {
+                        break;
+                    }
+                    offset += text.encode_utf16().count() + 1;
+                }
+            }
+            self.note.editor.set_clocks(clocks);
+        }
         let first = s.items.first().filter(|_| self.panel.note);
         ui.set_reminder_countdown(
             first.map_or_else(Default::default, |r| countdown(r.at, t).into()),
@@ -358,6 +412,13 @@ impl State {
             && let Some(r) = s.due(t).cloned()
         {
             if s.open(ui, r, true).is_err() {
+                let weak = ui.as_weak();
+                s.timer
+                    .start(TimerMode::SingleShot, Duration::from_secs(10), move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.invoke_command("alarm:tick".into());
+                        }
+                    });
                 self.toast(ui, "提醒窗口不可用，请点击已到时查看");
                 return;
             }
@@ -368,7 +429,7 @@ impl State {
         }
         if let Some(next) = s.items.iter().find(|r| r.at > t) {
             // No ticking with no pending deadline. Recheck the wall clock on wake.
-            let delay = if ui.window().is_visible() {
+            let delay = if ui.window().is_visible() || ui.get_detached() {
                 1
             } else {
                 (next.at - t).min(30)
@@ -384,6 +445,23 @@ impl State {
                 },
             );
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[allow(dead_code)]
+impl super::Controller {
+    pub fn fixture_due(&self, ui: &App) {
+        assert!(!ui.window().is_visible());
+        self.0.borrow_mut().reminders.items[0].at = now() - 1;
+        ui.invoke_command("alarm:tick".into());
+    }
+    pub fn fixture_check_alert(&self, ui: &App) {
+        assert!(!ui.window().is_visible());
+        let state = self.0.borrow();
+        let p = state.reminders.popup.as_ref().unwrap();
+        assert!(p.alert && p.sheet.window().is_visible());
+        assert_eq!(p.target.text, "再读一遍");
     }
 }
 
@@ -406,6 +484,21 @@ mod tests {
         assert_eq!(countdown(100, 130), "已到时");
         assert_eq!(countdown(130, 100), "00:30");
         assert_eq!(countdown(3600, 0), "01:00:00");
+    }
+    #[test]
+    fn recovered_reminder_survives_mismatched_note_and_is_not_reassigned() {
+        let mut s = Schedule::default();
+        s.items.push(Reminder {
+            id: "p9".into(),
+            text: "原文".into(),
+            at: 100,
+        });
+        s.unlinked.insert("p9".into());
+        assert!(!s.reconcile(&[("p10".into(), "不同段落".into())]));
+        assert_eq!(s.due(101).unwrap().text, "原文");
+        s.dismissed.insert("p9".into());
+        s.reconcile(&[]);
+        assert!(s.due(200).is_none());
     }
     #[test]
     fn simultaneous_deadlines_follow_document_order_and_keep_edits() {

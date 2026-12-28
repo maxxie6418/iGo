@@ -29,13 +29,13 @@ pub(super) enum Draft {
     },
     Files {
         files: FilePreferences,
+        paths: bool,
         preview: bool,
     },
     Translation(Tools),
     Chat {
         chat: bool,
         enter_send: bool,
-        confirm: bool,
     },
 }
 
@@ -75,6 +75,7 @@ impl State {
                 "文件搜索",
                 Draft::Files {
                     files: p.files.clone(),
+                    paths: self.v2.show_paths,
                     preview: ui.global::<Preview>().get_enabled(),
                 },
             ),
@@ -84,7 +85,6 @@ impl State {
                 Draft::Chat {
                     chat: p.tools.chat,
                     enter_send: p.tools.enter_send,
-                    confirm: false,
                 },
             ),
             _ => return,
@@ -161,7 +161,11 @@ impl State {
                     },
                 ),
             ],
-            Draft::Files { files, preview } => {
+            Draft::Files {
+                files,
+                preview,
+                paths,
+            } => {
                 let mut rows = vec![
                     toggle("files", "文件搜索服务", files.enabled),
                     toggle("preview", "允许文件预览", *preview),
@@ -177,6 +181,7 @@ impl State {
                     ));
                 }
                 rows.push(choice("add-root", "添加搜索目录", "选择文件夹"));
+                rows.push(toggle("paths", "显示所在目录", *paths));
                 rows
             }
             Draft::Translation(t) => {
@@ -208,7 +213,7 @@ impl State {
                 toggle(
                     "chat",
                     if self.prefs.tools.chat && self.language.has_conversation() {
-                        "对话服务（关闭会清空当前会话和草稿）"
+                        "对话服务（暂停保留当前会话和草稿）"
                     } else {
                         "对话服务"
                     },
@@ -275,8 +280,13 @@ impl State {
                 "refresh" => ui.set_detail_error("请先开启应用搜索".into()),
                 _ => return,
             },
-            Draft::Files { files, preview } => match id {
+            Draft::Files {
+                files,
+                preview,
+                paths,
+            } => match id {
                 "files" => files.enabled = !files.enabled,
+                "paths" => *paths = !*paths,
                 "preview" => *preview = !*preview,
                 "add-root" => {
                     if let Err(e) = Self::choose_root(ui, files) {
@@ -306,12 +316,7 @@ impl State {
                     t.preferred = t.initial()
                 }
             }
-            Draft::Chat {
-                chat,
-                enter_send,
-                confirm,
-            } => {
-                *confirm = false;
+            Draft::Chat { chat, enter_send } => {
                 if id == "chat" {
                     *chat = !*chat
                 } else {
@@ -354,12 +359,21 @@ impl State {
                 self.prefs.show_recent = *recent;
                 self.prefs.numbers = *numbers;
             }
-            Draft::Files { files, preview } => {
+            Draft::Files {
+                files,
+                preview,
+                paths,
+            } => {
                 self.prefs.files = files.clone();
+                let changed = self.v2.show_paths != *paths;
+                self.v2.show_paths = *paths;
                 if ui.global::<Preview>().get_enabled() != *preview {
                     ui.global::<Preview>().set_enabled(*preview);
                     self.close_preview(ui);
                     self.persist_preview(ui);
+                }
+                if changed {
+                    self.persist_interaction();
                 }
             }
             Draft::Translation(t) => {
@@ -369,19 +383,7 @@ impl State {
                 old.detail = t.detail;
                 old.preferred = t.preferred;
             }
-            Draft::Chat {
-                chat,
-                enter_send,
-                confirm,
-            } => {
-                if !*chat && self.prefs.tools.chat {
-                    if !*confirm && self.language.has_conversation() {
-                        *confirm = true;
-                        ui.set_detail_error("将清空对话与草稿，再次保存确认".into());
-                        return;
-                    }
-                    self.language.clear_all(ui);
-                }
+            Draft::Chat { chat, enter_send } => {
                 self.prefs.tools.chat = *chat;
                 self.prefs.tools.enter_send = *enter_send;
             }

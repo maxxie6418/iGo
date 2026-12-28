@@ -86,6 +86,7 @@ impl State {
             }
             "cloud" => match CloudService::CHOICES.get(index as usize) {
                 Some(CloudService::Microsoft) => ("edge.microsoft.com", "", false),
+                Some(CloudService::GoogleCloud) => (model::google_cloud::HOST, "", true),
                 Some(CloudService::Google) => ("translate.googleapis.com", "", false),
                 Some(CloudService::Baidu) => ("fanyi-api.baidu.com", t.baidu_id.as_str(), true),
                 _ => return,
@@ -96,7 +97,9 @@ impl State {
         let active = !cloud && t.endpoint == url && !t.model.is_empty();
         let current = active
             || (cloud && CloudService::CHOICES.get(index as usize) == Some(&t.cloud_service));
-        let (saved, warning) = if cloud {
+        let (saved, warning) = if cloud && url == model::google_cloud::HOST {
+            key_state(t.google_configured, model::google_cloud::configured)
+        } else if cloud {
             key_state(requires && !name.is_empty(), || model::has_baidu_key(name))
         } else {
             let configured = active || t.model_ids.contains_key(MODELS[index as usize].name);
@@ -134,7 +137,31 @@ impl State {
         let name = name.trim();
         if ui.get_connection() == "cloud" {
             let service = *CloudService::CHOICES.get(index).ok_or(changed)?;
-            if service == CloudService::Baidu {
+            if service == CloudService::GoogleCloud {
+                if url != model::google_cloud::HOST || !name.is_empty() {
+                    return Err(changed);
+                }
+                if remove {
+                    if !t.google_configured {
+                        return Err(changed);
+                    }
+                    model::google_cloud::save("")?;
+                    t.google_configured = false;
+                    if service == t.cloud_service {
+                        t.cloud = false;
+                        self.language.service_changed(ui, true);
+                    }
+                    return Ok(());
+                }
+                if key.is_empty() {
+                    if !t.google_configured || !model::google_cloud::configured()? {
+                        return Err("请填写 Google Cloud API Key");
+                    }
+                } else {
+                    model::google_cloud::save(key)?;
+                }
+                t.google_configured = true;
+            } else if service == CloudService::Baidu {
                 model::validate_baidu(name)?;
                 if remove {
                     if name != t.baidu_id {

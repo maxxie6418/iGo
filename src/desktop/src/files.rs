@@ -23,6 +23,7 @@ use std::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verified {
+    pub modified: String,
     pub hit: Hit,
     pub identity: files::Identity,
 }
@@ -410,7 +411,7 @@ fn answer(
                     checked = 0;
                 }
                 checked += 1;
-                let Some(target) = checks.resolve(&hit.path, hit.is_dir) else {
+                let Some(target) = checks.resolve_result(&hit.path, hit.is_dir) else {
                     return false;
                 };
                 resolved.push(target);
@@ -421,9 +422,18 @@ fn answer(
         Some(
             hits.into_iter()
                 .zip(resolved)
-                .map(|(mut hit, (path, identity))| {
+                .map(|(mut hit, (path, identity, time))| {
                     hit.path = path;
-                    Verified { hit, identity }
+                    let modified = time
+                        .and_then(|v| v.duration_since(std::time::UNIX_EPOCH).ok())
+                        .and_then(|v| crate::platform::reminder_time::format(v.as_secs()))
+                        .map(|s| s[..10].to_owned())
+                        .unwrap_or_default();
+                    Verified {
+                        hit,
+                        identity,
+                        modified,
+                    }
                 })
                 .collect::<Vec<_>>(),
         )

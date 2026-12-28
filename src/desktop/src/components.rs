@@ -12,10 +12,59 @@ slint::slint! {
 }
 
 pub fn window() -> Result<App, String> {
-    slint::BackendSelector::new()
+    let backend = slint::BackendSelector::new()
         .backend_name("winit".into())
-        .renderer_name("skia-software".into())
+        // Softbuffer presents an opaque CGImage on macOS. Metal preserves
+        // the alpha channel needed by the native window blur.
+        .renderer_name(
+            if cfg!(target_os = "macos") {
+                "skia"
+            } else {
+                "skia-software"
+            }
+            .into(),
+        );
+    #[cfg(target_os = "macos")]
+    let backend = {
+        use slint::winit_030::{
+            SlintEvent,
+            winit::{
+                event_loop::EventLoop,
+                platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS},
+            },
+        };
+        #[cfg(test)]
+        let secondary = crate::platform::window::secondary_test();
+        #[cfg(not(test))]
+        let secondary = false;
+        // Winit activates NSApp during startup even if the initial window
+        // is invisible. Defer our normal activation policy until after launch.
+        if secondary || std::env::args_os().skip(1).eq(["--login"]) {
+            let mut builder = EventLoop::<SlintEvent>::with_user_event();
+            builder
+                .with_activation_policy(ActivationPolicy::Prohibited)
+                .with_activate_ignoring_other_apps(false)
+                .with_default_menu(false);
+            backend.with_winit_event_loop_builder(builder)
+        } else {
+            backend
+        }
+    };
+    #[cfg(all(test, target_os = "macos"))]
+    let backend = if crate::platform::window::secondary_test() {
+        let area = crate::platform::window::test_screen().ok_or("未连接副屏，已取消测试")?;
+        let screens = objc2_app_kit::NSScreen::screens(objc2::MainThreadMarker::new().unwrap());
+        let top = screens.objectAtIndex(0).frame().size.height - area.origin.y - area.size.height;
+        let position =
+            slint::winit_030::winit::dpi::LogicalPosition::new(area.origin.x + 40., top + 40.);
+        backend.with_winit_window_attributes_hook(move |attrs| {
+            attrs.with_active(false).with_position(position)
+        })
+    } else {
+        backend
+    };
+    backend
         .select()
-        .map_err(|e| format!("无法创建软件渲染器 {e}"))?;
+        .map_err(|e| format!("无法创建渲染器 {e}"))?;
     App::new().map_err(|e| format!("无法创建窗口 {e}"))
 }

@@ -15,6 +15,7 @@ pub(super) struct Track {
     selected: usize,
     saved: Marks,
     pub blocked: bool,
+    unlinked_pin: Option<String>,
 }
 fn key(text: &str) -> u64 {
     // Non-security checksum for matching a paragraph after a restart.
@@ -52,6 +53,7 @@ impl Track {
         }
     }
     fn update(&mut self, text: Vec<String>, index: usize) -> bool {
+        let previous = self.selected;
         self.selected = index;
         let old = &self.rows;
         let first = old
@@ -63,6 +65,15 @@ impl Track {
             return false;
         }
         let n = text.len();
+        // Resolve overlapping identical runs at the edit caret, then match
+        // the unaffected suffix. Appends keep every existing ID.
+        let first = if n < old.len() {
+            first.min(previous.min(index))
+        } else if n > old.len() {
+            first.min(index)
+        } else {
+            first
+        };
         let last = old[first..]
             .iter()
             .rev()
@@ -77,8 +88,17 @@ impl Track {
             ids[n - j] = Some(old[old.len() - j].0.clone())
         }
         if old.is_empty() {
-            for (i, k, id) in &self.data.anchors {
-                if text.get(*i).is_some_and(|s| key(s) == *k) {
+            // Reserve exact matches before considering moved anchors.
+            let mut anchors = self.data.anchors.iter().collect::<Vec<_>>();
+            anchors.sort_by_key(|(i, k, _)| !text.get(*i).is_some_and(|s| key(s) == *k));
+            let mut used = std::collections::HashSet::new();
+            for (i, k, id) in anchors {
+                if !used.insert(id) {
+                    continue;
+                }
+                if ids.get(*i).is_some_and(Option::is_none)
+                    && text.get(*i).is_some_and(|s| key(s) == *k)
+                {
                     ids[*i] = Some(id.clone());
                 } else {
                     let mut matches = text.iter().enumerate().filter(|(_, s)| key(s) == *k);
@@ -154,7 +174,27 @@ impl State {
         let Some((text, index)) = self.note.editor.paragraphs() else {
             return;
         };
+        let initial = self.marks.rows.is_empty();
+        if initial {
+            // A recovered RTF, marks and reminders can be from different saves.
+            // Never allocate an ID that could point at a different paragraph.
+            let data = &mut self.marks.data;
+            for id in data
+                .anchors
+                .iter()
+                .map(|a| &a.2)
+                .chain(data.pin.iter())
+                .chain(self.reminders.items.iter().map(|r| &r.id))
+            {
+                if let Some(n) = id.strip_prefix('p').and_then(|v| v.parse::<u64>().ok()) {
+                    data.next = data.next.max(n);
+                }
+            }
+        }
         if self.marks.update(text, index) && !self.marks.blocked {
+            if initial && self.marks.pin_index().is_none() {
+                self.marks.unlinked_pin = self.marks.data.pin.clone();
+            }
             let eligible = self
                 .marks
                 .rows
@@ -164,7 +204,7 @@ impl State {
                     (!value.is_empty()).then(|| (id.clone(), value))
                 })
                 .collect::<Vec<_>>();
-            self.reconcile_reminders(ui, &eligible);
+            self.reconcile_reminders(ui, &eligible, initial);
         }
         let m = &mut self.marks;
         let caption = m
@@ -172,7 +212,9 @@ impl State {
             .map(|i| label(&m.rows[i].1))
             .unwrap_or_default();
         if caption.is_empty() {
-            m.clear()
+            if m.unlinked_pin != m.data.pin {
+                m.clear()
+            }
         } else {
             m.data.label = caption;
         }
@@ -182,6 +224,18 @@ impl State {
         self.pin_display(ui);
     }
     fn collect_anchors(&mut self, extra: Option<&str>) {
+        let preserved = self
+            .marks
+            .data
+            .anchors
+            .iter()
+            .filter(|(_, _, id)| {
+                self.marks.data.pin.as_ref() == Some(id)
+                    && self.marks.unlinked_pin.as_ref() == Some(id)
+                    || self.reminders.unlinked.contains(id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         self.marks.data.anchors = self
             .marks
             .rows
@@ -193,6 +247,7 @@ impl State {
                     || self.has_reminder(id)
             })
             .map(|(i, (id, text))| (i, key(text), id.clone()))
+            .chain(preserved)
             .collect();
     }
     pub(super) fn update_anchors(&mut self) {
@@ -345,6 +400,16 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn duplicate_insertion_and_removal_at_caret() {
+        let mut m = Track::default();
+        m.update(vec!["甲".into(), "甲".into()], 0);
+        m.data.pin = Some(m.rows[1].0.clone());
+        m.update(vec!["甲".into()], 0);
+        assert_eq!(m.pin_index(), Some(0));
+        m.update(vec!["甲".into(), "甲".into()], 0);
+        assert_eq!(m.pin_index(), Some(1));
+    }
     #[test]
     fn duplicates_reorder_and_split() {
         let mut t = Track::default();

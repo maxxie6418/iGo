@@ -98,6 +98,10 @@ export global Metrics {
     out property <length> tile-gap: 3px;
     out property <length> row-height: 46px;
     out property <length> row-padding: 6px;
+    // Direct typing uses the toolbar space for seven taller rows.
+    out property <length> direct-row-height: 51px;
+    out property <length> direct-top: 4px;
+    out property <length> direct-bottom: 5px;
     // Seven rows define the shared viewport, independent of the current page.
     out property <length> body-height: 7 * row-height + 2 * row-padding;
     out property <length> panel-height: header + toolbar + body-height;

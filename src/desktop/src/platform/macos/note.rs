@@ -80,6 +80,7 @@ impl Editor {
             pane.text
                 .setMinSize(NSSize::new(0., pane.scroll.contentSize().height));
         }
+        pane.text.update_layout(ui.get_detached());
         if pane.dark != Some(dark) {
             // SAFETY: Both names are immutable framework constants.
             let name = unsafe {
@@ -162,6 +163,11 @@ impl Editor {
         Ok(())
     }
 
+    pub fn set_clocks(&self, values: Vec<(usize, String, String)>) {
+        if let Some(pane) = &self.0 {
+            pane.text.set_clocks(values);
+        }
+    }
     pub fn paragraphs(&self) -> Option<(Vec<String>, usize)> {
         let view = &self.0.as_ref()?.text;
         if view.composing() {
@@ -233,7 +239,13 @@ impl Editor {
         let pane = self.0.as_ref().expect("note visible");
         let view = &pane.text;
         assert!(view.insert(&document::Face::typing(&view.typingAttributes()).string(text)));
-        if let Some(dir) = std::env::var_os("IGO_MAC_SNAPSHOTS") {
+    }
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn test_capture(&self, check_clock: bool) {
+        let pane = self.0.as_ref().unwrap();
+        let dir = std::env::var_os("IGO_MAC_SNAPSHOTS");
+        if check_clock || dir.is_some() {
             use objc2_app_kit::NSBitmapImageFileType;
             use objc2_foundation::NSDictionary;
             let bounds = pane.scroll.bounds();
@@ -251,11 +263,27 @@ impl Editor {
                 )
             }
             .expect("encode note");
-            std::fs::write(
-                std::path::Path::new(&dir).join("native-note.png"),
-                png.to_vec(),
-            )
-            .unwrap();
+            if check_clock {
+                let frame = image::load_from_memory(&png.to_vec()).unwrap().to_rgba8();
+                let gutter = (frame.width() as f64 * (1. - 112. / bounds.size.width)) as u32;
+                let ink = frame
+                    .enumerate_pixels()
+                    .filter(|(x, _, color)| *x > gutter && color[3] > 64)
+                    .count();
+                assert!(ink > 1000, "missing reminder chip");
+                assert!(pane.text.textContainerOrigin().x < 20.);
+            }
+            if let Some(dir) = dir {
+                std::fs::write(
+                    std::path::Path::new(&dir).join(if check_clock {
+                        "native-note.png"
+                    } else {
+                        "launcher-note.png"
+                    }),
+                    png.to_vec(),
+                )
+                .unwrap();
+            }
         }
     }
 }

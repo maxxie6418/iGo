@@ -67,7 +67,7 @@ impl Face {
 
     #[allow(deprecated)]
     fn attributes_for(self, color: &NSColor, rtf: bool) -> Retained<Attributes> {
-        let size = if self.heading { 20. } else { 15. };
+        let size = if self.heading { 19. } else { 15. };
         let mut font = if self.bold {
             NSFont::boldSystemFontOfSize(size)
         } else {
@@ -79,7 +79,7 @@ impl Face {
         let paragraph = NSMutableParagraphStyle::new();
         paragraph.setMinimumLineHeight(if self.heading { 26. } else { 21. });
         paragraph.setLineSpacing(3.);
-        paragraph.setParagraphSpacing(4.);
+        paragraph.setParagraphSpacing(6.);
         // SAFETY: The keys are immutable AppKit constants and values have
         // the exact object types required by these attributes.
         unsafe {

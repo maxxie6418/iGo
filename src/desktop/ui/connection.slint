@@ -52,6 +52,7 @@ export component Connection inherits Rectangle {
     in property <string> model;
     in property <string> active-model;
     in property <string> error;
+    private property<bool> google:root.cloud && root.url=="translation.googleapis.com";
     private property <bool> can-remove: root.saved && root.model == model-id.value && root.needs-key;
     private property <bool> has-chat: !root.cloud && Chat.messages.length > 0;
     in-out property <string> confirmation;
@@ -93,7 +94,8 @@ export component Connection inherits Rectangle {
         let next = reverse && index == first-action ? (root.needs-key ? 2 : 0) :
             !reverse && (index == 2 || (index == 0 && !root.needs-key)) ? first-action :
             Math.mod(index + (reverse ? 5 : 1),6);
-        if next == 1 { model-id.activate(); }
+        if next==1 && root.google {if reverse {root.nav-index=0; nav.focus();}else{key.activate();}}
+        else if next == 1 { model-id.activate(); }
         else if next == 2 { key.activate(); }
         else { root.nav-index = next; nav.focus(); }
     }
@@ -102,7 +104,7 @@ export component Connection inherits Rectangle {
         root.nav-index = 0;
         key.value = ""; model-id.value = root.model;
         if root.needs-key {
-            if root.model != "" {key.activate();} else {model-id.activate();}
+            if root.google || root.model != "" {key.activate();} else {model-id.activate();}
         } else { nav.focus(); }
     }
     function select-choice(i:int) {
@@ -170,8 +172,9 @@ export component Connection inherits Rectangle {
                 text: (root.needs-key ? root.url : "翻译服务 · " + root.url) +
                     (root.verified && model-id.value == root.model && key.value == "" ? "  ·  本次调用成功" : "  ·  未验证连接");
                 font-size: 12px; color: Palette.muted;}
+            if root.google : Text {x:20px;y:120px;color:Palette.muted;font-size:13px;text:"Cloud Translation Basic v2 · 可能产生费用";}
             model-id := Field {
-                visible: root.needs-key; x: 20px; y: 118px; width: parent.width - 40px;
+                visible: root.needs-key && !root.google; x: 20px; y: 118px; width: parent.width - 40px;
                 label: root.cloud ? "APP ID" : "模型名称";
                 hint: root.cloud ? "百度翻译开放平台的 APP ID" : "模型 ID";
                 edited=>{root.disarm(); key.value = "";}

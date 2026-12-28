@@ -86,9 +86,13 @@ impl State {
         if !ui.window().is_visible() {
             return;
         }
-        if !self.resident.tray_active() && !self.resident.shortcut_active() {
+        #[cfg(all(test, target_os = "macos"))]
+        let test_recall = window::secondary_test();
+        #[cfg(not(all(test, target_os = "macos")))]
+        let test_recall = false;
+        if !test_recall && !self.resident.tray_active() && !self.resident.shortcut_active() {
             let message = if cfg!(target_os = "macos") {
-                "程序坞与快捷键均不可用，请先在设置里换键"
+                "请先开启 Dock 或菜单栏图标，或更换呼出键"
             } else {
                 "托盘与快捷键均不可用，请先在设置里换键"
             };
@@ -143,10 +147,12 @@ impl State {
         self.previous = None;
         self.add_origin = None;
         self.language.leave(ui);
-        if self.quick_restore {
-            self.language.discard_draft();
-        } else {
-            self.language.clear_all(ui);
+        if self.prefs.tools.chat {
+            if self.quick_restore {
+                self.language.discard_draft();
+            } else {
+                self.language.clear_all(ui);
+            }
         }
         self.files.forget_selection();
         self.discard_detail(ui);

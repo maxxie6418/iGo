@@ -48,6 +48,8 @@ pub struct Panel {
     pub chat: bool,
     pub note: bool,
     pub bottom: bool,
+    // A missing field in a legacy panel means single toolbar, even for bottom placement.
+    #[serde(default)]
     pub status: bool,
     pub engine: Engine,
 }
@@ -60,7 +62,7 @@ impl Default for Panel {
             chat: true,
             note: true,
             bottom: false,
-            status: false,
+            status: true,
             engine: Engine::default(),
         }
     }
@@ -94,6 +96,9 @@ pub struct DeskPreferences {
 #[serde(default, deny_unknown_fields)]
 pub struct Interaction {
     pub desk: DeskPreferences,
+    pub show_paths: bool,
+    pub show_dock: bool,
+    pub show_menu_bar: bool,
     pub search_hints: bool,
     pub frost: bool,
     pub pin_tab: bool,
@@ -105,6 +110,9 @@ impl Default for Interaction {
     fn default() -> Self {
         Self {
             desk: DeskPreferences::default(),
+            show_paths: true,
+            show_dock: true,
+            show_menu_bar: true,
             search_hints: false,
             frost: true,
             pin_tab: false,

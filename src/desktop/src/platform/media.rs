@@ -50,6 +50,8 @@ impl Controller {
                         let cover = rendered.load(Ordering::Acquire) == generation;
                         let info = MediaInfo {
                             active: true,
+                            needs_access: false,
+                            system_control: false,
                             title: track.title.into(),
                             artist: track.artist.into(),
                             playing: playback.playing,
