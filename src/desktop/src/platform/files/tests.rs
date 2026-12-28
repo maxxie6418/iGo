@@ -51,7 +51,9 @@ fn await_notification(w: &mut Watcher) {
 #[test]
 fn isolated_directory_watch_scan_and_permissions() {
     let test = Fixture::new();
-    let root = test.0.join("文件 root");
+    // TEMP can use an 8.3 alias. Derive candidates from the same long path
+    // used by the index, while retaining the original fixture for cleanup.
+    let root = normalize(&test.0).unwrap().join("文件 root");
     let inside = root.join("第一层");
     let folder = inside.join("folder");
     fs::create_dir_all(&folder).unwrap();
@@ -178,7 +180,7 @@ fn offline_result_denies_locked_file() {
     use std::os::windows::fs::OpenOptionsExt;
     let test = Fixture::new();
     let roots = [normalize(&test.0).unwrap()];
-    let p = test.0.join("locked.pdf");
+    let p = roots[0].join("locked.pdf");
     fs::write(&p, []).unwrap();
     let locked = File::options().write(true).share_mode(0).open(&p).unwrap();
     assert!(!allowed(&roots, &p, false));
