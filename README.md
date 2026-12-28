@@ -31,7 +31,7 @@ iGo 是一款面向 Windows 和 macOS 的桌面快捷工具，集应用启动、
 
 每次推送后，[iGo desktop](https://github.com/maxxie6418/iGo/actions/workflows/desktop.yml) 在两个系统上分别构建、运行常规测试并校验安装包。登录 GitHub，打开对应提交的运行记录，在 **Artifacts** 下载目标平台的压缩包。产物保留 14 天，也可以用 **Run workflow** 手动构建。
 
-- **macOS Apple 芯片**　解压后打开 DMG，将 iGo 拖到 Applications。应用使用临时签名，未公证。
+- **macOS 通用版（Apple 芯片和 Intel）**　CI 在 Intel Mac 上运行测试，并交叉编译 Apple 芯片程序，校验应用包含两种架构。解压后打开 DMG，将 iGo 拖到 Applications。应用使用临时签名，未公证。
 - **Windows x64**　解压后运行安装程序，或另行解压免安装 ZIP。开发包未签名。
 
 自动构建不包含第三方离线词包。需要本地词典时，按下文说明自行构建。常规测试不包括需要真实账号、额外显示器或人工前台交互的专项验收。

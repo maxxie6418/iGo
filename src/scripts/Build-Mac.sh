@@ -1,10 +1,11 @@
 #!/bin/bash
-# Apple 芯片 Mac 本机开发包。使用已锁定的工作区，按需带入本机生成的词典。
+# Apple 芯片本机开发包或双架构通用包。使用已锁定的工作区，按需带入本机生成的词典。
 set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "请在 Apple 芯片 Mac 的原生终端中运行。"
-[[ $# == 0 || ( $# == 1 && $1 == --no-build ) ]] || fail "用法：Build-Mac.sh [--no-build]"
+[[ $(uname -s) == Darwin ]] || fail "请在 macOS 上运行。"
+[[ $# == 0 || ( $# == 1 && ( $1 == --no-build || $1 == --universal ) ) ]] || fail "用法：Build-Mac.sh [--no-build | --universal]"
+[[ $(uname -m) == arm64 || ${1:-} == --universal ]] || fail "Intel Mac 请使用 --universal。"
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$root/src"
@@ -25,7 +26,14 @@ if [[ $# == 0 ]]; then
     cargo build --release --locked -p igo-desktop
 fi
 [[ -f "$binary" && -x "$binary" && ! -L "$binary" ]] || fail "未找到可执行文件 $binary"
-lipo "$binary" -verify_arch arm64
+if [[ ${1:-} == --universal ]]; then
+    other=aarch64-apple-darwin
+    if [[ $(uname -m) == arm64 ]]; then other=x86_64-apple-darwin; fi
+    cargo build --release --locked -p igo-desktop --target "$other"
+    second="${metadata#*$'\n'}/$other/release/iGo"
+else
+    lipo "$binary" -verify_arch arm64
+fi
 
 [[ ! -L "$root/releases" ]] || fail "releases 不能是符号链接。"
 mkdir -p "$root/releases"
@@ -42,7 +50,13 @@ contents="$bundle/Contents"
 resources="$contents/Resources"
 icons="$stage/iGo.iconset"
 mkdir -p "$contents/MacOS" "$resources" "$icons"
-install -m 755 "$binary" "$contents/MacOS/iGo"
+if [[ ${1:-} == --universal ]]; then
+    lipo -create "$binary" "$second" -output "$contents/MacOS/iGo"
+    chmod 755 "$contents/MacOS/iGo"
+    lipo "$contents/MacOS/iGo" -verify_arch arm64 x86_64
+else
+    install -m 755 "$binary" "$contents/MacOS/iGo"
+fi
 
 if [[ -e "$dictionary/zh-en.isd" || -L "$dictionary/zh-en.isd" ]]; then
     mkdir "$resources/dictionary"

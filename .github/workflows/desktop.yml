@@ -16,8 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macOS-arm64
-            runner: macos-26
+          - platform: macOS-universal
+            runner: macos-26-intel
           - platform: Windows-x64
             runner: windows-2025
     env:
@@ -43,7 +43,8 @@ jobs:
       - name: Build and test macOS
         if: runner.os == 'macOS'
         run: |
-          bash src/scripts/Build-Mac.sh
+          rustup target add aarch64-apple-darwin
+          bash src/scripts/Build-Mac.sh --universal
           cargo test --manifest-path src/Cargo.toml --locked --release --workspace
       - name: Create and verify disk image
         if: runner.os == 'macOS'
@@ -52,7 +53,7 @@ jobs:
           ditto releases/iGo.app "$RUNNER_TEMP/installer/iGo.app"
           ln -s /Applications "$RUNNER_TEMP/installer/Applications"
           codesign --verify --strict "$RUNNER_TEMP/installer/iGo.app"
-          dmg="dist/iGo-macOS-arm64-${GITHUB_SHA:0:8}.dmg"
+          dmg="dist/iGo-macOS-universal-${GITHUB_SHA:0:8}.dmg"
           hdiutil create -volname iGo -srcfolder "$RUNNER_TEMP/installer" -format UDZO "$dmg"
           hdiutil verify "$dmg"
       - name: Build and test Windows
