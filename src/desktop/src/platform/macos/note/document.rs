@@ -5,7 +5,8 @@ use objc2::{AnyThread, MainThreadMarker, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
     NSAttributedStringAppKitDocumentFormats, NSColor, NSFont, NSFontAttributeName, NSFontManager,
     NSFontTraitMask, NSForegroundColorAttributeName, NSMutableParagraphStyle,
-    NSParagraphStyleAttributeName,
+    NSParagraphStyleAttributeName, NSStrikethroughStyleAttributeName,
+    NSUnderlineStyleAttributeName,
 };
 use objc2_foundation::{
     NSAttributedString, NSData, NSDictionary, NSMutableAttributedString, NSNumber, NSRange,
@@ -21,6 +22,8 @@ pub struct Face {
     pub heading: bool,
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
 }
 
 fn manager() -> Retained<NSFontManager> {
@@ -37,6 +40,7 @@ impl Face {
             heading: font.pointSize() >= 18.,
             bold: traits.contains(NSFontTraitMask::BoldFontMask),
             italic: traits.contains(NSFontTraitMask::ItalicFontMask),
+            ..Self::default()
         }
     }
 
@@ -44,15 +48,22 @@ impl Face {
     // synthetic slant, exported as a true italic font for RTF interchange.
     #[allow(deprecated)]
     pub fn typing(attrs: &Attributes) -> Self {
-        // SAFETY: The framework supplies an immutable attribute key.
-        let mut face = Self::from_font(attrs.objectForKey(unsafe { NSFontAttributeName }));
-        if attrs
-            .objectForKey(unsafe { objc2_app_kit::NSObliquenessAttributeName })
-            .is_some()
-        {
-            face.italic = true;
+        let enabled = |key: &NSString| {
+            attrs
+                .objectForKey(key)
+                .and_then(|n| n.downcast::<NSNumber>().ok())
+                .is_some_and(|n| n.boolValue())
+        };
+        // SAFETY: These are immutable framework attribute keys.
+        unsafe {
+            let mut face = Self::from_font(attrs.objectForKey(NSFontAttributeName));
+            face.italic |= attrs
+                .objectForKey(objc2_app_kit::NSObliquenessAttributeName)
+                .is_some();
+            face.underline = enabled(NSUnderlineStyleAttributeName);
+            face.strike = enabled(NSStrikethroughStyleAttributeName);
+            face
         }
-        face
     }
 
     pub fn at(text: &NSAttributedString, index: usize, range: &mut NSRange) -> Self {
@@ -80,28 +91,32 @@ impl Face {
         paragraph.setMinimumLineHeight(if self.heading { 26. } else { 21. });
         paragraph.setLineSpacing(3.);
         paragraph.setParagraphSpacing(6.);
+        let line = NSNumber::new_i32(1);
+        let slant = NSNumber::new_f64(0.20);
         // SAFETY: The keys are immutable AppKit constants and values have
         // the exact object types required by these attributes.
         unsafe {
-            if self.italic && !rtf {
-                return Attributes::from_slices(
-                    &[
-                        NSFontAttributeName,
-                        NSForegroundColorAttributeName,
-                        NSParagraphStyleAttributeName,
-                        objc2_app_kit::NSObliquenessAttributeName,
-                    ],
-                    &[&font, color, &paragraph, &NSNumber::new_f64(0.20)],
-                );
+            let mut keys = vec![
+                NSFontAttributeName,
+                NSForegroundColorAttributeName,
+                NSParagraphStyleAttributeName,
+            ];
+            let mut values: Vec<&AnyObject> = vec![&font, color, &paragraph];
+            for (enabled, key, value) in [
+                (
+                    self.italic && !rtf,
+                    objc2_app_kit::NSObliquenessAttributeName,
+                    &slant,
+                ),
+                (self.underline, NSUnderlineStyleAttributeName, &line),
+                (self.strike, NSStrikethroughStyleAttributeName, &line),
+            ] {
+                if enabled {
+                    keys.push(key);
+                    values.push(value);
+                }
             }
-            Attributes::from_slices(
-                &[
-                    NSFontAttributeName,
-                    NSForegroundColorAttributeName,
-                    NSParagraphStyleAttributeName,
-                ],
-                &[&font, color, &paragraph],
-            )
+            Attributes::from_slices(&keys, &values)
         }
     }
 
@@ -132,11 +147,15 @@ pub fn styled(
         NSColor::labelColor()
     };
     let mut offset = 0;
-    let mut cache = [const { None }; 8];
+    let mut cache = [const { None }; 32];
     while offset < source.length() {
         let mut range = NSRange::default();
         let face = transform(Face::at(source, offset, &mut range));
-        let index = face.heading as usize + 2 * face.bold as usize + 4 * face.italic as usize;
+        let index = face.heading as usize
+            + 2 * face.bold as usize
+            + 4 * face.italic as usize
+            + 8 * face.underline as usize
+            + 16 * face.strike as usize;
         let attrs = cache[index].get_or_insert_with(|| face.attributes_for(&color, rtf));
         // SAFETY: Source and destination have identical UTF-16 lengths and
         // the attribute dictionary contains only our font, color and paragraph.

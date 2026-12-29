@@ -19,6 +19,9 @@ use windows_sys::{
 
 const TRAY: u32 = WM_APP + 2;
 const PANEL_INACTIVE: u32 = WM_APP + 3;
+// Paired with RunningApp.cs. Reuse the tray's normal, deferred quit path even
+// when a background login has never created the launcher window.
+const QUIT_FOR_UPDATE: u32 = WM_APP + 4;
 
 // WM_ACTIVATEAPP alone misses transfers between windows on the same thread.
 // Pass only the resident HWND. Defer all UI work until activation settles.
@@ -222,6 +225,7 @@ unsafe extern "system" fn dispatch(
     };
     match message {
         SHOW => return state.command("show") as isize,
+        QUIT_FOR_UPDATE => return state.command("quit") as isize,
         // The standalone Windows test batches VK_PACKET on the window thread.
         // Cross-thread PostMessage calls can race Winit's WM_CHAR lookahead.
         #[cfg(test)]

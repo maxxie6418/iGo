@@ -1,11 +1,48 @@
 //! Shared single-page note conventions for AppKit and RichEdit.
 pub const RULE: &str = "────────────────────────────────────────";
 
+/// Text from the start of the paragraph, just before the typed space.
+pub fn markdown(prefix: &str) -> Option<&'static str> {
+    Some(match prefix {
+        "##" => "heading",
+        "-" | "*" => "bullet",
+        "1." => "number",
+        // A typed "- " has already turned into a bullet by this point.
+        "[]" | "[ ]" | "- [ ]" | "- []" | "• [ ]" | "• []" => "task",
+        ">" => "quote",
+        "---" => "rule",
+        _ => return None,
+    })
+}
+
+pub fn slash_commands(query: &str) -> Vec<(&'static str, &'static str)> {
+    const COMMANDS: &[(&str, &str, &str)] = &[
+        ("plain", "正文", "text zhengwen zw"),
+        ("heading", "标题", "h2 biaoti bt"),
+        ("bullet", "无序列表", "list wuxuliebiao wxlb"),
+        ("number", "有序列表", "ordered list youxuliebiao yxlb"),
+        ("task", "待办事项", "todo checkbox daibanshixiang db"),
+        ("quote", "引用", "yinyong yy"),
+        ("rule", "分割线", "divider hr fengexian fgx"),
+    ];
+    let query = query.to_ascii_lowercase();
+    COMMANDS
+        .iter()
+        .filter_map(|&(op, label, aliases)| {
+            (label.contains(&query)
+                || op.starts_with(&query)
+                || aliases.split_whitespace().any(|a| a.starts_with(&query)))
+            .then_some((op, label))
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Marker {
     Bullet,
     Number(u32),
     Task(bool),
+    Quote,
     None,
 }
 
@@ -17,6 +54,8 @@ impl Marker {
             Self::Task(true)
         } else if text.starts_with("• ") {
             Self::Bullet
+        } else if text.starts_with("│ ") {
+            Self::Quote
         } else if let Some((n, _)) = text.split_once(". ")
             && !n.starts_with('0')
             && n.bytes().all(|b| b.is_ascii_digit())
@@ -31,6 +70,7 @@ impl Marker {
     pub fn prefix(self) -> String {
         match self {
             Self::Bullet => "• ".into(),
+            Self::Quote => "│ ".into(),
             Self::Task(false) => "☐ ".into(),
             Self::Task(true) => "☑ ".into(),
             Self::Number(n) => format!("{n}. "),
@@ -51,6 +91,7 @@ impl Marker {
             Self::Bullet => 8,
             Self::Number(_) => 16,
             Self::Task(_) => 32,
+            Self::Quote => 512,
             Self::None => 0,
         }
     }
@@ -133,6 +174,25 @@ pub fn text_rtf(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_commands_require_an_exact_marker_and_offer_one_heading() {
+        assert_eq!(markdown("##"), Some("heading"));
+        for raw in ["#", "###", "文字 ##", " -", "1.5", "/"] {
+            assert_eq!(markdown(raw), None);
+        }
+        for marker in ["[]", "[ ]", "- [ ]", "• [ ]"] {
+            assert_eq!(markdown(marker), Some("task"));
+        }
+        assert_eq!(Marker::parse("│ 中文").next().prefix(), "│ ");
+        assert_eq!(length("│ 中文"), 2);
+        assert_eq!(slash_commands("").len(), 7);
+        for q in ["H2", "标", "bt", "heading"] {
+            assert_eq!(slash_commands(q), [("heading", "标题")]);
+        }
+        assert_eq!(slash_commands("列表").len(), 2);
+        assert!(slash_commands("usr/bin").is_empty());
+    }
 
     #[test]
     fn rtf_is_text_only_and_handles_escaped_control_words() {

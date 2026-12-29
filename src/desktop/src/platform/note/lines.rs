@@ -65,23 +65,27 @@ pub(super) fn list_changes(
     let mut next = match op {
         "bullet" => Marker::Bullet,
         "task" => Marker::Task(false),
-        _ => match previous {
+        "quote" => Marker::Quote,
+        "plain" => Marker::None,
+        "number" => match previous {
             Some(n @ Marker::Number(_)) => n.next(),
             _ => Marker::Number(1),
         },
+        _ => return None,
     };
     let remove = marker(&text[span.clone()]).mask() == next.mask();
     let mut changes = Vec::new();
     let mut at = span.start;
     for line in text[span].split(|&c| c == CR) {
-        let old = marker(line).prefix().encode_utf16().count();
+        let old = marker(line).prefix();
         let after = if remove { String::new() } else { next.prefix() };
-        let added = after.encode_utf16().count();
-        changes.push(Change {
-            range: at..at + old,
-            prefix: after,
-            added,
-        });
+        if old != after {
+            changes.push(Change {
+                range: at..at + old.encode_utf16().count(),
+                added: after.encode_utf16().count(),
+                prefix: after,
+            });
+        }
         next = next.next();
         at += line.len() + 1;
     }
@@ -139,5 +143,18 @@ mod tests {
     fn refuse_peak_size_before_modifying_text() {
         let units: Vec<_> = "123. 一\r二".encode_utf16().collect();
         assert!(list_changes(&units, &(0..units.len()), "task", units.len()).is_none());
+    }
+
+    #[test]
+    fn plain_and_quote_change_only_the_selected_paragraphs() {
+        let (quoted, range) = convert("• 画\r☑ 🐈\r3. 写", 2..9, "quote");
+        assert_eq!(quoted, "│ 画\r│ 🐈\r3. 写");
+        assert_eq!(range, 2..9);
+        assert_eq!(
+            convert(&quoted, range, "plain"),
+            ("画\r🐈\r3. 写".into(), 0..5)
+        );
+        assert_eq!(convert("│ 🐈", 4..4, "quote"), ("🐈".into(), 2..2));
+        assert_eq!(convert("写\r│ 画", 0..5, "plain"), ("写\r画".into(), 0..3));
     }
 }

@@ -1,0 +1,113 @@
+import { DialogSurface, DialogFooter } from "v2.slint";
+import { Palette, PanelScroll } from "shared.slint";
+
+export component PromptEditor inherits Rectangle {
+    in property <bool> chat;
+    in-out property <string> value;
+    in property <string> default-value;
+    in property <string> error;
+    callback save();
+    callback cancel();
+    callback edited();
+    private property <int> selected: 0;
+    function choose(action: string) {
+        if action == "cancel" { root.cancel(); }
+        else if action == "reset" {
+            root.value = root.default-value;
+            root.edited();
+            input.focus();
+            scroll.content-y = 0px;
+        } else if root.error == "" && input.preedit-text == "" { root.save(); }
+    }
+    init => { input.focus(); }
+    background: Palette.veil;
+    TouchArea { clicked => { root.cancel(); } }
+    FocusScope {
+        focus-on-click: false;
+        capture-key-pressed(e) => {
+            if input.preedit-text != "" { return reject; }
+            if e.text == Key.Escape {
+                if !e.repeat { root.cancel(); }
+                return accept;
+            }
+            if e.text == Key.Return && e.modifiers.control {
+                if !e.repeat { root.choose("save"); }
+                return accept;
+            }
+            if e.text == Key.Tab {
+                if !e.repeat {
+                    let current = input.has-focus ? 0 : root.selected;
+                    root.selected = Math.mod(current + (e.modifiers.shift ? 3 : 1), 4);
+                    if root.selected == 0 { input.focus(); } else { nav.focus(); }
+                }
+                return accept;
+            }
+            return reject;
+        }
+        nav := FocusScope {
+            focus-on-click: false;
+            key-pressed(e) => {
+                if e.text == Key.Return || e.text == " " {
+                    if !e.repeat { root.choose(root.selected == 1 ? "reset" : root.selected == 2 ? "cancel" : "save"); }
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        DialogSurface {
+            TouchArea {}
+            title := Text {
+                x: 20px; y: 13px; text: root.chat ? "AI 对话提示词" : "AI 详译提示词";
+                font-size: 16px; font-weight: 600; color: Palette.ink;
+            }
+            Text {
+                x: 20px; y: 43px; font-size: 12px; color: Palette.muted;
+                text: root.chat ? "设定回答方式。下次发送时生效，保留当前对话。" :
+                    "设定翻译风格。翻译方向和译文说明格式由 iGo 自动补充。";
+            }
+            Rectangle {
+                x: 20px; y: 72px; width: parent.width - 40px; height: 127px;
+                border-radius: 7px; border-width: 1px;
+                border-color: root.error != "" ? Palette.pin-red : input.has-focus ? Palette.ring : Palette.outline;
+                background: Palette.surface;
+                scroll := PanelScroll {
+                    x: 10px; y: 8px; width: parent.width - 13px; height: parent.height - 16px;
+                    content-height: max(self.height, input.preferred-height + 4px);
+                    changed content-height => { self.content-y = clamp(self.content-y, self.height - self.content-height, 0px); }
+                    if root.value == "" && input.preedit-text == "" : Text {
+                        x: 0; y: 0; color: Palette.subtle; font-size: 14px; text: "留空保存将使用默认提示词";
+                    }
+                    input := TextInput {
+                        x: 0; y: 0; width: scroll.width - 13px; height: scroll.content-height;
+                        accessible-label: title.text;
+                        single-line: false; vertical-alignment: top; wrap: char-wrap;
+                        text <=> root.value; color: Palette.ink; font-size: 14px; line-height-factor: 1.25;
+                        selection-background-color: Palette.solid; selection-foreground-color: Palette.on-primary;
+                        edited => { if root.error != "" { root.edited(); } }
+                        cursor-position-changed(p) => {
+                            if p.y + scroll.content-y < 0px { scroll.content-y = -p.y; }
+                            if p.y + scroll.content-y > scroll.height - 21px {
+                                scroll.content-y = scroll.height - 21px - p.y;
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                x: 20px; y: 209px; font-size: 12px; color: Palette.muted;
+                text: "提示词会发送给模型，请勿填写密钥等敏感信息。";
+            }
+            Text {
+                x: parent.width - self.width - 20px; y: 209px; font-size: 12px;
+                color: Palette.muted; text: "最多 2000 字";
+            }
+            DialogFooter {
+                y: parent.height - self.height; resettable: true; error: root.error;
+                reset-focused: nav.has-focus && root.selected == 1;
+                cancel-focused: nav.has-focus && root.selected == 2;
+                save-focused: nav.has-focus && root.selected == 3;
+                choose(action) => { root.choose(action); }
+            }
+        }
+    }
+}

@@ -11,6 +11,7 @@ pub mod model;
 pub mod note;
 pub mod note_common;
 pub mod reminder_time;
+pub mod update;
 pub mod web;
 #[cfg_attr(target_os = "macos", path = "macos/window.rs")]
 pub mod window;

@@ -1,5 +1,5 @@
 use super::{Page, State};
-use crate::{App, OptionRow, Palette};
+use crate::{App, OptionRow, Palette, platform::update::Outcome, storage::Tools};
 use slint::{ComponentHandle, Model, ModelRc, VecModel, platform::Key};
 
 // Options retain their real row indices. The preceding controls use negative
@@ -8,6 +8,27 @@ const UNFOCUSED: i32 = -1;
 const BACK: i32 = -2;
 const CATEGORY: i32 = -3;
 const CATEGORIES: i32 = 5;
+
+#[derive(Default)]
+pub(super) enum UpdateCheck {
+    #[default]
+    Idle,
+    Checking,
+    Done(Outcome),
+}
+
+impl UpdateCheck {
+    fn message(&self) -> &'static str {
+        match self {
+            Self::Idle => concat!("当前 v", env!("CARGO_PKG_VERSION")),
+            Self::Checking => "正在检查…",
+            Self::Done(Outcome::Empty) => "暂无发布版本",
+            Self::Done(Outcome::Current) => "暂无新版本",
+            Self::Done(Outcome::Available(_)) => "发现新版本",
+            Self::Done(Outcome::Failed) => "检查失败，点击重试",
+        }
+    }
+}
 
 fn next_focus(current: i32, rows: i32, tab: bool, reverse: bool) -> i32 {
     let controls = CATEGORIES + 1;
@@ -172,6 +193,22 @@ impl State {
                     "状态栏 顶部状态栏 图标",
                 );
             }
+            push(
+                0,
+                choice("check-update", "检查更新", self.update.message()),
+                "在线检测更新 版本 升级 GitHub",
+            );
+            if let UpdateCheck::Done(Outcome::Available(release)) = &self.update {
+                push(
+                    0,
+                    choice(
+                        "view-release",
+                        "查看新版本",
+                        &format!("{}  ↗", release.tag()),
+                    ),
+                    "检查更新 下载 GitHub",
+                );
+            }
             let quit = if cfg!(target_os = "macos") {
                 "⌘ Q"
             } else {
@@ -295,6 +332,26 @@ impl State {
                 ),
                 "AI 对话 AI 详译",
             );
+            for (id, label, chat, keywords) in [
+                (
+                    "translation-prompt",
+                    "AI 详译提示词",
+                    false,
+                    "AI 翻译提示词 翻译风格",
+                ),
+                ("chat-prompt", "AI 对话提示词", true, "聊天提示词 回答风格"),
+            ] {
+                let value = if p.tools.prompt(chat) == Tools::default_prompt(chat) {
+                    "默认"
+                } else {
+                    "自定义"
+                };
+                push(
+                    4,
+                    detail(id, label, value),
+                    &format!("{keywords} 系统提示词 上下文 prompt"),
+                );
+            }
         }
         // A toggle can hide several options, or remove itself from the filter.
         // Preserve focus by identity, never by the old position.
@@ -379,6 +436,22 @@ impl State {
         }
         let p = &mut self.prefs;
         match key {
+            "check-update" => {
+                if !matches!(self.update, UpdateCheck::Checking) {
+                    self.update = UpdateCheck::Checking;
+                    self.settings_rows(ui);
+                    self.jobs.check_update();
+                }
+                return;
+            }
+            "view-release" => {
+                if let UpdateCheck::Done(Outcome::Available(release)) = &self.update
+                    && let Err(message) = release.open()
+                {
+                    self.toast(ui, &message);
+                }
+                return;
+            }
             "login" => {
                 let enabled = ui
                     .get_options()
@@ -420,6 +493,14 @@ impl State {
             "media" => p.tools.media = !p.tools.media,
             "cloud-config" | "model-config" => {
                 self.open_service(ui, key == "cloud-config");
+                return;
+            }
+            "translation-prompt" | "chat-prompt" => {
+                let chat = key == "chat-prompt";
+                ui.set_prompt_text(p.tools.prompt(chat).into());
+                ui.set_default_prompt(Tools::default_prompt(chat).into());
+                ui.set_config_error("".into());
+                ui.set_connection(key.into());
                 return;
             }
             "quit" => {

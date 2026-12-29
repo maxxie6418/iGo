@@ -44,7 +44,7 @@ try {
             throw 'Expected current user to own test files'
         }
     } finally { Remove-Item -LiteralPath $probe.FullName }
-    & "$PSScriptRoot/../../src/scripts/Package-Windows.ps1" -Verify
+    & "$PSScriptRoot/../../src/scripts/Package-Windows.ps1" -Lite -Verify
 } finally {
     if ($changed) { [FixtureOwner]::Set($identity, $original) }
     $identity.Dispose()

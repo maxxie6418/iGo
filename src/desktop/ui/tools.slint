@@ -20,44 +20,32 @@ export component WebAction inherits Rectangle {
 }
 
 export component NoteTitle inherits Rectangle {
-    in property<string> caption:"复制全文";
-    callback copy-all();
+    in property<string> caption;
+    callback append();
     Rectangle {
         x: parent.width - 89px; width: 89px; height: 28px; border-radius: 6px;
         background: hit.has-hover ? Palette.light : transparent;
-        accessible-role: button; accessible-label:root.caption; accessible-action-default => { root.copy-all(); }
-        Image {x: 8px; source: root.caption=="复制全文" ? @image-url("icons/copy.svg") : root.caption=="置顶" ? @image-url("icons/pin.svg") : @image-url("icons/plus.svg"); colorize: hit.has-hover ? Palette.accent : Palette.muted; width: 16px; height: 16px;}
+        accessible-role: button; accessible-label:root.caption; accessible-action-default => { root.append(); }
+        Image {x: 8px; source: root.caption=="置顶" ? @image-url("icons/pin.svg") : @image-url("icons/plus.svg"); colorize: hit.has-hover ? Palette.accent : Palette.muted; width: 16px; height: 16px;}
         Text {x: 29px; text: root.caption; font-size: 13px; color: hit.has-hover ? Palette.accent : Palette.muted;}
-        hit := TouchArea { mouse-cursor: pointer; clicked=>{root.copy-all();} }
+        hit := TouchArea { mouse-cursor: pointer; clicked=>{root.append();} }
     }
 }
 
 export component NoteBar inherits Rectangle {
-    in property <int> active;
     in property <bool> pinned;
     in property <bool> reminded;
     in property <bool> paper: false;
     callback format(string);
     height: Metrics.toolbar;
-    Rectangle {
-        x: (root.width - 18px) / 3 + 7px; width: 1px; height: 13px;
-        background: root.paper ? Palette.paper-muted.with-alpha(0.32) : Palette.outline;
-    }
     for op[i] in [
-        {name:"heading", title:"标题", flag: 1, art:@image-url("icons/note-heading.svg")},
-        {name:"bold", title:"加粗", flag: 2, art:@image-url("icons/note-bold.svg")},
-        {name:"italic", title:"斜体", flag: 4, art:@image-url("icons/note-italic.svg")},
-        {name:"bullet", title:"无序列表", flag: 8, art:@image-url("icons/note-bullet.svg")},
-        {name:"number", title:"有序列表", flag: 16, art:@image-url("icons/note-number.svg")},
-        {name:"task", title:"复选框", flag: 32, art:@image-url("icons/note-task.svg")},
-        {name:"rule", title:"分割线", flag: 64, art:@image-url("icons/note-rule.svg")},
-        {name:"pin", title:root.pinned ? "取消置顶" : "置顶当前段落", flag: 128, art:@image-url("icons/pin.svg")},
-        {name:"reminder", title:root.reminded ? "延后、更改或关闭提醒" : "设置段落提醒", flag: 256, art:@image-url("icons/clock.svg")}
+        {name:"pin", title:root.pinned ? "取消置顶" : "置顶当前段落", art:@image-url("icons/pin.svg")},
+        {name:"reminder", title:root.reminded ? "延后、更改或关闭提醒" : "设置段落提醒", art:@image-url("icons/clock.svg")}
     ] : Rectangle {
-        private property <bool> pressed: op.name == "pin" ? root.pinned : op.name == "reminder" ? root.reminded : Math.mod(Math.floor(root.active/op.flag),2) == 1;
+        private property <bool> pressed: op.name == "pin" ? root.pinned : root.reminded;
         private property <bool> marked: op.name == "pin" && pressed;
-        x: i * (self.width + 1px) + (i < 3 ? 0px : 10px);
-        width: (root.width - 18px) / 9;
+        x: i * (self.width + 2px);
+        width: (root.width - 2px) / 2;
         height: 25px; border-radius: 5px;
         accessible-role: button; accessible-label: op.title;
         accessible-action-default => {root.format(op.name);}

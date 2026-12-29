@@ -1,5 +1,5 @@
-// Current-user deployment. Paths are derived locally, never from the portable
-// ZIP, registry manifest, user preferences, search scopes or command line.
+// Current-user deployment. Only the install root is selectable. Payload names,
+// profile paths and the Start menu location are always determined locally.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -26,6 +26,7 @@ namespace IGoDelivery
         Record Read();
         void Register(Record value);
         bool Login { get; set; }
+        string DesktopDigest { get; set; }
         void CreateShortcut(string destination);
         IEnumerable<string> Credentials();
         void DeleteCredential(string target);
@@ -34,7 +35,8 @@ namespace IGoDelivery
     sealed class Layout
     {
         public readonly string Install, Data, Shortcut, ProfileName;
-        readonly string currentData, legacyData;
+        readonly string programs, currentData, legacyData;
+        public readonly bool IsDefault;
         public string Executable { get { return Target("iGo.exe"); } }
         public string Uninstaller { get { return Target("Uninstall.exe"); } }
         public string Command { get { return "\"" + Executable + "\" --login"; } }
@@ -44,17 +46,63 @@ namespace IGoDelivery
             "iGo.exe", "Readme.txt", "dictionary/NOTICE.txt", "dictionary/zh-en.isd"
         };
 
-        public Layout(string local, string programs)
+        public static string DefaultLocation(string local)
         {
-            Install = Path.Combine(local, @"Programs\iGo-Rewrite");
+            return Path.Combine(local, @"Programs\iGo");
+        }
+
+        public Layout(string local, string programs, string install = null)
+        {
+            this.programs = programs;
+            Install = install ?? DefaultLocation(local);
+            IsDefault = String.Equals(Install, DefaultLocation(local), StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(Install, Path.Combine(local, @"Programs\iGo-Rewrite"), StringComparison.OrdinalIgnoreCase);
             currentData = Path.Combine(local, @"iGo\rewrite");
             legacyData = Path.Combine(local, @"iSpace\rewrite");
             bool legacy = !Directory.Exists(currentData) && Directory.Exists(legacyData);
             Data = legacy ? legacyData : currentData;
             ProfileName = legacy ? "iSpace" : "iGo";
             Shortcut = Path.Combine(programs, "iGo (Windows).lnk");
-            Guard.Folder(Install);
+            ValidateLocation();
             Guard.Folder(programs);
+        }
+
+        // Apply only to fresh installs. The registry already contains the exact
+        // directory of an existing installation, including pre-iGo folder names.
+        public static string NewInstallPath(string input)
+        {
+            string path = (input ?? "").Trim().Replace('/', '\\');
+            if (!Regex.IsMatch(path, @"\A[A-Za-z]:\\")) return path;
+            path = path.TrimEnd('\\');
+            return path.EndsWith(@"\iGo", StringComparison.OrdinalIgnoreCase) ? path : path + @"\iGo";
+        }
+
+        public static Layout FromInput(string local, string programs, string input)
+        {
+            return new Layout(local, programs, NewInstallPath(input));
+        }
+
+        void ValidateLocation()
+        {
+            if (!Regex.IsMatch(Install, @"\A[A-Za-z]:\\.+\z"))
+                throw new IOException(@"请选择本机磁盘上的文件夹，例如 D:\应用\iGo。");
+            foreach (string part in Install.Substring(3).Split('\\'))
+            {
+                if (part.Length == 0 || part.EndsWith(" ") || part.EndsWith(".") ||
+                    part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                    Regex.IsMatch(part, @"\A(CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|(COM|LPT)[1-9\u00B9\u00B2\u00B3]) *(\.|$)",
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    throw new IOException("安装路径包含无效的文件夹名称，请重新选择。");
+            }
+            // Allow space for the longest adjacent transaction file, including
+            // dictionary\ and the nonce/digest in Deployment.Temporary.
+            if (Install.Length + @"\dictionary\".Length + "igoTxn1-0-s-".Length + 16 + 1 + 40 + 4 >= 260)
+                throw new IOException("路径过长，请选择层级更少的安装文件夹。");
+            foreach (var reserved in new[] { currentData, legacyData, programs })
+                if ((Install + "\\").StartsWith(reserved.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("请将程序安装在应用数据和开始菜单以外的文件夹。");
+            Guard.Folder(Install);
+            Guard.CheckVolume(Install);
         }
 
         // Recheck under the shared resident lock before touching the profile.
@@ -85,6 +133,19 @@ namespace IGoDelivery
     static class Guard
     {
         static readonly SecurityIdentifier User = WindowsIdentity.GetCurrent().User;
+
+        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        static extern bool GetVolumeInformationW(string root, IntPtr label, uint labelLength,
+            IntPtr serial, IntPtr componentLimit, out uint flags, IntPtr format, uint formatLength);
+
+        public static void CheckVolume(string path)
+        {
+            const uint PersistentAcls = 0x8;
+            uint flags;
+            if (!GetVolumeInformationW(Path.GetPathRoot(path), IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero,
+                out flags, IntPtr.Zero, 0) || (flags & PersistentAcls) == 0)
+                throw new IOException("无法核对文件所有者，请选择本机的 NTFS 磁盘。");
+        }
 
         [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
         static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share,
@@ -176,19 +237,30 @@ namespace IGoDelivery
             this.entries = entries;
         }
 
-        public static Dictionary<string, byte[]> Payload(Assembly built)
+        public static Dictionary<string, byte[]> Payload(Assembly built, Action<int, string> report = null)
         {
             var result = new Dictionary<string, byte[]>();
             using (var data = built.GetManifestResourceStream("Portable.zip"))
             using (var zip = new ZipArchive(data, ZipArchiveMode.Read))
             {
+                var buffer = new byte[128 * 1024];
+                long total = Math.Max(1, zip.Entries.Sum(item => item.Length)), read = 0;
+                int previous = 0;
                 foreach (var item in zip.Entries)
                 {
                     if (!Layout.Payload.Contains(item.FullName)) throw new InvalidDataException("未知安装内容。");
                     using (var source = item.Open())
                     using (var copy = new MemoryStream())
                     {
-                        source.CopyTo(copy);
+                        int count;
+                        while ((count = source.Read(buffer, 0, buffer.Length)) != 0)
+                        {
+                            copy.Write(buffer, 0, count);
+                            read += count;
+                            int percent = 5 + (int)(35 * read / total);
+                            if (report != null && percent != previous) report(percent, "正在解压安装包…");
+                            previous = percent;
+                        }
                         result.Add(item.FullName, copy.ToArray());
                     }
                 }
@@ -211,6 +283,11 @@ namespace IGoDelivery
             if (previous == null || !previous.Files.TryGetValue(name, out expected) || Guard.Hash(path) != expected)
                 throw new IOException("存在同名或已更改的文件。请先移走并保留该文件，再重试。\n" + path);
             return true;
+        }
+
+        public void CheckExecutable()
+        {
+            if (!Owned("iGo.exe", entries.Read())) throw new IOException("未找到已安装的 iGo，请重新运行安装包修复。");
         }
 
         void RestoreOriginal(string name, string backup, Record previous, Record next)
@@ -258,9 +335,14 @@ namespace IGoDelivery
                 String.Join("\n", conflicts));
         }
 
-        void Recover(Record record, bool verifyOnly = false)
+        void Recover(Record record, bool verifyOnly = false, bool includeDictionary = false)
         {
-            var parents = Slots.Select(n => Path.GetDirectoryName(paths.Target(n))).Distinct();
+            // A lite installation in a custom folder does not own a neighbouring
+            // "dictionary" file or directory. Do not inspect unrelated contents.
+            bool dictionary = paths.IsDefault || includeDictionary ||
+                (record != null && record.Files.ContainsKey(Layout.Payload[2]));
+            var parents = Slots.Where(n => dictionary || !n.StartsWith("dictionary/", StringComparison.Ordinal))
+                .Select(n => Path.GetDirectoryName(paths.Target(n))).Distinct();
             foreach (string parent in parents)
             {
                 if (!Guard.Folder(parent)) continue;
@@ -306,10 +388,15 @@ namespace IGoDelivery
 
         // Stage files next to their destinations. An upgrade may also remove
         // the previous dictionary, but only if its recorded hash still matches.
-        public void Install(Dictionary<string, byte[]> payload, string version, bool login)
+        public void Install(Dictionary<string, byte[]> payload, string version, bool login,
+            Action<int, string> report = null)
         {
+            if (report == null) report = delegate { };
+            report(41, "正在检查安装位置…");
             var previous = entries.Read();
-            Recover(previous);
+            bool dictionary = payload.ContainsKey(Layout.Payload[2]) ||
+                (previous != null && previous.Files.ContainsKey(Layout.Payload[2]));
+            Recover(previous, false, dictionary);
             bool oldLogin = entries.Login;
             var names = payload.Keys.Concat(new[] { Layout.Link })
                 .Union(previous == null ? Enumerable.Empty<string>() : previous.Files.Keys).ToList();
@@ -321,8 +408,11 @@ namespace IGoDelivery
             bool recoverySafe = true;
             try
             {
+                int fileIndex = 0;
                 foreach (var name in payload.Keys.Concat(new[] { Layout.Link }))
                 {
+                    report(45 + 25 * fileIndex++ / payload.Count, name == Layout.Link ?
+                        "正在准备开始菜单快捷方式…" : "正在写入应用文件…");
                     if (name == Layout.Link && existed[name])
                     {
                         // Same installation folder and same recorded link. Do
@@ -365,8 +455,11 @@ namespace IGoDelivery
                     staged.Add(name, tmp);
                     next.Files.Add(name, Guard.Hash(tmp));
                 }
+                fileIndex = 0;
                 foreach (var name in names)
                 {
+                    // Cancellation here uses the same rollback as a failed replacement.
+                    report(72 + 20 * fileIndex++ / names.Count, "正在安装并校验文件…");
                     string destination = paths.Target(name);
                     if (next.Files.ContainsKey(name) && !staged.ContainsKey(name))
                     {
@@ -396,6 +489,7 @@ namespace IGoDelivery
                     }
                     if (staged.ContainsKey(name) && !Owned(name, next)) throw new IOException("安装后文件校验失败。");
                 }
+                report(94, "正在保存安装信息和启动设置…");
                 rollback.Push(() => entries.Register(previous));
                 entries.Register(next);
                 rollback.Push(() => entries.Login = oldLogin);
@@ -413,8 +507,8 @@ namespace IGoDelivery
                 if (failed) throw new IOException("无法完整还原安装目录，已保留可恢复的原件。请检查权限后重试。");
                 throw;
             }
-            finally { if (recoverySafe) Recover(entries.Read()); }
-            if (names.Contains(Layout.Payload[2])) Guard.RemoveEmpty(Path.Combine(paths.Install, "dictionary"));
+            finally { if (recoverySafe) Recover(entries.Read(), false, dictionary); }
+            if (paths.IsDefault && dictionary) Guard.RemoveEmpty(Path.Combine(paths.Install, "dictionary"));
         }
 
         static bool Matches(Record a, Record b)
@@ -465,7 +559,7 @@ namespace IGoDelivery
 
         // The interactive uninstaller and registration survive all failures.
         // A separate process verifies and removes these two last, after exit.
-        public string Remove(bool full)
+        public string Remove(bool full, string desktopDirectory = null)
         {
             if (full) paths.CheckProfile();
             var record = entries.Read();
@@ -478,6 +572,7 @@ namespace IGoDelivery
             foreach (var name in names) Guard.CheckRemoval(paths.Target(name));
             foreach (var path in data) Guard.CheckRemoval(path);
             var keys = full ? entries.Credentials().ToList() : new List<string>();
+            if (desktopDirectory != null) new DesktopShortcut(paths, entries, desktopDirectory).Remove();
             if (entries.Login) entries.Login = false;
             if (entries.Login) throw new IOException("无法移除自启项，请检查系统权限。");
             if (names.Remove(Layout.Link) && Owned(Layout.Link, record)) File.Delete(paths.Shortcut);
@@ -499,7 +594,7 @@ namespace IGoDelivery
                 foreach (var target in keys) entries.DeleteCredential(target);
             }
             foreach (var name in names) if (Owned(name, record)) File.Delete(paths.Target(name));
-            if (record.Files.ContainsKey(Layout.Payload[2])) Guard.RemoveEmpty(Path.Combine(paths.Install, "dictionary"));
+            if (paths.IsDefault && record.Files.ContainsKey(Layout.Payload[2])) Guard.RemoveEmpty(Path.Combine(paths.Install, "dictionary"));
             CheckRemoved(full);
             return record.Files["Uninstall.exe"];
         }

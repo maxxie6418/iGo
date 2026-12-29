@@ -63,6 +63,7 @@ export component Action inherits Rectangle {
 export component DialogFooter inherits Rectangle {
     in property <string> error;
     in property <bool> resettable;
+    in property <bool> reset-focused;
     in property <bool> cancel-focused;
     in property <bool> save-focused;
     callback choose(string);
@@ -72,7 +73,7 @@ export component DialogFooter inherits Rectangle {
         x: 20px; width: 64px; height: 30px; border-radius: 6px;
         accessible-role: button; accessible-label: "恢复默认";
         accessible-action-default => {root.choose("reset");}
-        background: hit.has-hover ? Palette.hover : transparent;
+        background: root.reset-focused || hit.has-hover ? Palette.hover : transparent;
         Text { text: "恢复默认"; color: Palette.accent; font-size: 13px; }
         hit := TouchArea { mouse-cursor: pointer; clicked=>{root.choose("reset");} }
     }

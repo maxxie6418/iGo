@@ -2,6 +2,7 @@
 //! Unicode RichEdit child, with native selection, scrolling, IME and undo.
 mod document;
 mod events;
+mod ime;
 mod lines;
 mod stream;
 
@@ -15,7 +16,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     UI::{
-        Controls::{EM_EMPTYUNDOBUFFER, EM_SETRECTNP},
+        Controls::{EM_EMPTYUNDOBUFFER, EM_SETRECT},
         Input::KeyboardAndMouse::{GetFocus, SetFocus},
         WindowsAndMessaging::*,
     },
@@ -103,6 +104,9 @@ impl Control {
     }
 
     fn layout(self, bounds: [f32; 4], scale: f32, paper: bool) -> Result<(), String> {
+        // Includes previously hidden editors and transfers to the paper HWND,
+        // which may already own focus and receive no new WM_SETFOCUS.
+        ime::ensure_context(self.0);
         let [x, y, w, h] = bounds.map(|v| (v * scale).round() as i32);
         let mut rect = RECT::default();
         unsafe {
@@ -130,9 +134,13 @@ impl Control {
         rect.top = top;
         rect.right = (rect.right - rect.left).max(rect.left + 1);
         rect.bottom = (rect.bottom - bottom).max(rect.top + 1);
-        self.send(EM_SETRECTNP, 0, (&raw const rect) as isize);
+        // Reflow immediately so hit testing works before the next paint,
+        // including right after a resize or transfer between windows.
+        self.send(EM_SETRECT, 0, (&raw const rect) as isize);
+        // A layered RichEdit can otherwise retain the previous window's
+        // background in the margins outside its new formatting rectangle.
         unsafe {
-            windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.0, null_mut(), 0);
+            windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.0, null_mut(), 1);
         }
         Ok(())
     }
@@ -191,7 +199,7 @@ impl Pane {
             }
             return Err(e);
         }
-        let hooks = Hooks::attach(ui, parent, edit)?;
+        let hooks = Hooks::attach(ui.as_weak(), parent, edit)?;
         // Prevent a repaint of the software-rendered frame from drawing over
         // the document. Hidden children have no clipping region.
         let style = unsafe { GetWindowLongPtrW(parent, GWL_STYLE) };
@@ -278,6 +286,20 @@ pub struct Editor {
 }
 
 impl Editor {
+    pub fn is_composing(&self) -> bool {
+        self.pane
+            .iter()
+            .chain(self.launcher.iter())
+            .any(|p| p.hooks.composing.get())
+    }
+
+    // Only for explicit window transitions. Never move focus for an autosave.
+    pub fn finish_input(&self) {
+        for pane in self.pane.iter().chain(self.launcher.iter()) {
+            pane.hooks.release_input();
+        }
+    }
+
     pub fn sync_views(&self) -> Result<(), String> {
         if let Some(p) = &self.launcher {
             p.hooks.sync()?;
@@ -289,7 +311,12 @@ impl Editor {
     }
 
     pub fn close_launcher(&mut self) -> Result<(), String> {
-        self.sync_views()?;
+        let Some(launcher) = &self.launcher else {
+            return Ok(());
+        };
+        // Closing the mirror must not interrupt typing in the desktop view.
+        launcher.hooks.release_input();
+        launcher.hooks.sync()?;
         self.launcher = None;
         Ok(())
     }
@@ -438,12 +465,7 @@ impl Editor {
     }
 
     fn ready(&self) -> Result<Control, String> {
-        if self
-            .pane
-            .iter()
-            .chain(self.launcher.iter())
-            .any(|p| p.hooks.composing.get())
-        {
+        if self.is_composing() {
             return Err("请先完成输入法组字".into());
         }
         self.edit().ok_or_else(|| "便签尚未打开".into())

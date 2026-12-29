@@ -48,7 +48,7 @@ pub fn google_translate(query: &str, chinese: bool) -> Result<(), String> {
     launch(url)
 }
 
-fn launch(url: String) -> Result<(), String> {
+pub(super) fn launch(url: String) -> Result<(), String> {
     #[cfg(test)]
     {
         TEST_URL.set(Some(url));

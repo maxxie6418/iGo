@@ -1,6 +1,7 @@
 # Embedded verbatim in the uninstaller. Use the OS Windows PowerShell host only
 # for the last file, which stays mapped until the interactive process exits.
-# No file paths or command text are accepted from a caller.
+# The path supplied by the running helper must agree with its installation
+# record. Neither registry command text nor the install path is evaluated.
 function Assert-InstallRoot([string] $dir) {
     for ($node = [IO.DirectoryInfo]::new($dir); $node; $node = $node.Parent) {
         if (!$node.Exists -or ($node.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -9,15 +10,60 @@ function Assert-InstallRoot([string] $dir) {
     }
 }
 
-function Remove-VerifiedUninstaller([string] $Local, [string] $Digest, [string] $Check, [scriptblock] $Commit) {
-    $dir = [IO.Path]::Combine($Local, 'Programs', 'iGo-Rewrite')
-    if (![IO.Path]::IsPathRooted($Local) -or [IO.Path]::GetFullPath($dir) -cne $dir) {
+function Assert-InstallLocation([string] $Dir) {
+    if ($Dir -cnotmatch '\A[A-Za-z]:\\.' -or
+        $Dir.Substring(3) -match '[/:*?"<>|\x00-\x1f]|[. ](\\|\z)|\\\z' -or
+        $Dir -match '\\(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9\u00b9\u00b2\u00b3])(\.|\\|\z)' -or
+        ![string]::Equals([IO.Path]::GetFullPath($Dir), $Dir) -or
+        [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Dir)).DriveType -ne [IO.DriveType]::Fixed) {
         throw 'Invalid install location'
     }
-    Assert-InstallRoot $dir
-    $path = [IO.Path]::Combine($dir, 'Uninstall.exe')
+    $local = [Environment]::GetFolderPath('LocalApplicationData')
+    $programs = [Environment]::GetFolderPath('Programs', 'DoNotVerify')
+    foreach ($protected in @($programs, [IO.Path]::Combine($local, 'iGo', 'rewrite'),
+        [IO.Path]::Combine($local, 'iSpace', 'rewrite'))) {
+        if (!$protected -or ($Dir + '\').StartsWith($protected + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Protected install location'
+        }
+    }
+    Assert-InstallRoot $Dir
+}
+
+function Read-UninstallRecord([string] $Sub) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Sub, $true)
+    if (!$key) { throw 'Missing installation record' }
+    try {
+        if ($key.SubKeyCount -ne 0 -or $key.GetValueKind('InstallLocation') -ne 'String' -or
+            $key.GetValueKind('UninstallString') -ne 'String' -or $key.GetValueKind('OwnedFiles') -ne 'MultiString') {
+            throw 'Invalid installation record'
+        }
+        $raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+        return @{
+            InstallLocation = $key.GetValue('InstallLocation', $null, $raw)
+            UninstallString = $key.GetValue('UninstallString', $null, $raw)
+            OwnedFiles = $key.GetValue('OwnedFiles', $null, $raw)
+        }
+    } finally { $key.Dispose() }
+}
+
+function Assert-UninstallRecord([string] $Dir, [string] $Digest, [hashtable] $Record) {
+    $command = '"' + [IO.Path]::Combine($Dir, 'Uninstall.exe') + '"'
+    $helpers = @($Record.OwnedFiles -match '\AUninstall\.exe\|')
+    if ($Digest -cnotmatch '\A[A-F0-9]{64}\z' -or
+        ![string]::Equals($Record.InstallLocation, $Dir) -or ![string]::Equals($Record.UninstallString, $command) -or
+        $helpers.Count -ne 1 -or ![string]::Equals($helpers[0], 'Uninstall.exe|' + $Digest)) {
+        throw 'Invalid installation record'
+    }
+}
+
+function Remove-VerifiedUninstaller([string] $Dir, [string] $Digest, [scriptblock] $ReadRecord,
+    [string] $Check, [scriptblock] $Commit) {
+    Assert-InstallLocation $Dir
+    Assert-UninstallRecord $Dir $Digest (& $ReadRecord)
+    $path = [IO.Path]::Combine($Dir, 'Uninstall.exe')
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    if (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -or
+    $invalid = [IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory -bor [IO.FileAttributes]::Offline
+    if (([IO.File]::GetAttributes($path) -band $invalid) -or
         !(Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Equals($sid) -or
         (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $Digest) {
         throw 'Uninstaller identity changed'
@@ -36,7 +82,12 @@ function Remove-VerifiedUninstaller([string] $Local, [string] $Digest, [string] 
     }
     # Keep only the verified program bytes in memory until both cleanup steps
     # commit. A failed registration removal must leave a working retry entry.
-    Assert-InstallRoot $dir
+    Assert-InstallRoot $Dir
+    Assert-UninstallRecord $Dir $Digest (& $ReadRecord)
+    if (([IO.File]::GetAttributes($path) -band $invalid) -or
+        !(Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Equals($sid)) {
+        throw 'Uninstaller identity changed'
+    }
     $original = [IO.File]::ReadAllBytes($path)
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -44,11 +95,16 @@ function Remove-VerifiedUninstaller([string] $Local, [string] $Digest, [string] 
             throw 'Uninstaller changed during verification'
         }
     } finally { $sha.Dispose() }
-    Remove-Item -LiteralPath $path -ErrorAction Stop
+    [IO.File]::Delete($path)
     $removed = $false
     try {
         if (Test-Path -LiteralPath $path) { throw 'The uninstaller is still present' }
-        if (!(Get-ChildItem -LiteralPath $dir -Force) -and
+        # A custom directory can predate iGo. Leave it in place even when empty.
+        $programs = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'Programs')
+        $default = [string]::Equals($dir, [IO.Path]::Combine($programs, 'iGo'), [StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($dir, [IO.Path]::Combine($programs, 'iGo-Rewrite'), [StringComparison]::OrdinalIgnoreCase)
+        if ($default -and
+            !(Get-ChildItem -LiteralPath $dir -Force) -and
             (Get-Acl -LiteralPath $dir).GetOwner([Security.Principal.SecurityIdentifier]).Equals($sid)) {
             [IO.Directory]::Delete($dir, $false)
             $removed = $true
@@ -83,22 +139,20 @@ function Complete-CurrentUserRemoval {
         $binary = [byte[]]::new($account.BinaryLength)
         $account.GetBinaryForm($binary, 0)
         $profileLease = [Threading.Mutex]::OpenExisting('Global\iSpace.Resident.iSpace-rewrite.' + [BitConverter]::ToString($binary).Replace('-', ''))
-        $local = [Environment]::GetFolderPath('LocalApplicationData')
-        $dir = [IO.Path]::Combine($local, 'Programs', 'iGo-Rewrite')
+        $dir = $env:IGO_INSTALL
+        Assert-InstallLocation $dir
         $exe = [IO.Path]::Combine($dir, 'Uninstall.exe')
-        if ($parent.MainModule.FileName -ine $exe) { throw 'Unexpected parent' }
-        $sub = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\iGo-Rewrite'
-        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($sub, $true)
-        if (!$key -or $key.SubKeyCount -ne 0 -or $key.GetValue('InstallLocation') -cne $dir -or
-            $key.GetValue('UninstallString') -cne ('"' + $exe + '"') -or
-            $key.GetValue('OwnedFiles') -cnotcontains ('Uninstall.exe|' + $env:IGO_DIGEST)) {
-            throw 'Invalid installation record'
+        if (![string]::Equals($parent.MainModule.FileName, $exe, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Unexpected parent'
         }
-        $key.Dispose()
+        $sub = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\iGo-Rewrite'
+        $readRecord = { Read-UninstallRecord $sub }
+        Assert-UninstallRecord $dir $env:IGO_DIGEST (& $readRecord)
         $ready = [Threading.EventWaitHandle]::OpenExisting($env:IGO_READY)
         [void] $ready.Set()
         if (!$parent.WaitForExit(15000) -or $parent.ExitCode -ne 0) { throw 'Removal was interrupted' }
-        Remove-VerifiedUninstaller $local $env:IGO_DIGEST $env:IGO_CHECK {
+        Remove-VerifiedUninstaller $dir $env:IGO_DIGEST $readRecord $env:IGO_CHECK {
+            Assert-UninstallRecord $dir $env:IGO_DIGEST (& $readRecord)
             [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($sub, $false)
             if ([Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($sub)) { throw 'Registry entry remains' }
         }

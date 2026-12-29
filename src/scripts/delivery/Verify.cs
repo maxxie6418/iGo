@@ -16,6 +16,7 @@ namespace IGoDelivery
         public bool FailRegistration, FailVault;
         public Action OnRegistrationFailure, BeforeVaultRead;
         public bool Login { get; set; }
+        public string DesktopDigest { get; set; }
         public readonly List<string> Targets = new List<string>();
         public Record Read() { return Saved; }
         public void Register(Record value)
@@ -58,10 +59,23 @@ namespace IGoDelivery
             var zip = package.Substring(0, package.Length - "-setup.exe".Length) + "-portable.zip";
             using (var archive = assembly.GetManifestResourceStream("Portable.zip"))
                 Check(Guard.Hash(archive) == Guard.Hash(zip), "setup payload differs from portable ZIP");
-            var payload = Deployment.Payload(assembly);
+            int previous = 0;
+            var payload = Deployment.Payload(assembly, (percent, status) => {
+                Check(percent > previous && percent <= 40 && !String.IsNullOrWhiteSpace(status), "extraction progress");
+                previous = percent;
+            });
+            Check(previous == 40, "incomplete extraction progress");
             using (var app = new MemoryStream(payload["iGo.exe"]))
                 Check(Guard.Hash(app) == appHash, "application binary differs");
-            Check(payload.Count == (package.EndsWith("-lite-setup.exe") ? 3 : 5), "edition contents");
+            bool dictionary = package.EndsWith("-dictionary-setup.exe");
+            Check(payload.Count == (dictionary ? 5 : 3), "edition contents");
+            if (dictionary)
+            {
+                var notice = Encoding.UTF8.GetString(payload["dictionary/NOTICE.txt"]);
+                using (var words = new MemoryStream(payload["dictionary/zh-en.isd"]))
+                    Check(words.Length > 0 && notice.Contains("zh-en.isd SHA-256 " + Guard.Hash(words)),
+                        "embedded dictionary differs from its notice");
+            }
             Console.WriteLine("Verified embedded ZIP and application: " + Path.GetFileName(package));
             return payload;
         }
@@ -77,6 +91,185 @@ namespace IGoDelivery
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllText(path, "synthetic fixture");
             return path;
+        }
+
+        static void CheckSetupFlow(string root, Dictionary<string, byte[]> lite, Dictionary<string, byte[]> updated)
+        {
+            string local = Path.Combine(root, "setup-flow"), desktop = Path.Combine(local, "desktop");
+            string link = Path.Combine(desktop, "iGo.lnk");
+            var paths = new Layout(local, Path.Combine(local, "menu"));
+            var user = new FixtureEntries();
+            var deploy = new Deployment(paths, user);
+            var shortcut = new DesktopShortcut(paths, user, desktop);
+            Seed(paths.Data, "settings.json");
+            Seed(paths.Install, "personal.txt");
+
+            // Compare the whole isolated tree, including the start menu, desktop
+            // and transaction files, after interrupting both staging and commit.
+            Action<Dictionary<string, byte[]>, int> cancel = (payload, stop) => {
+                var before = Directory.GetFiles(local, "*", SearchOption.AllDirectories).ToDictionary(p => p, Guard.Hash);
+                var record = user.Saved;
+                string digest = user.DesktopDigest;
+                bool login = user.Login;
+                try
+                {
+                    deploy.Install(payload, "cancelled", !login, (percent, status) => {
+                        if (percent >= stop) throw new OperationCanceledException();
+                    });
+                    throw new Exception("installation did not stop at " + stop);
+                }
+                catch (OperationCanceledException) { }
+                Check(user.Saved == record && user.Login == login && user.DesktopDigest == digest &&
+                    Directory.GetFiles(local, "*", SearchOption.AllDirectories).Length == before.Count &&
+                    before.All(p => File.Exists(p.Key) && Guard.Hash(p.Key) == p.Value), "rollback at " + stop);
+            };
+            cancel(lite, 55);
+            cancel(lite, 78);
+            int previous = 40;
+            deploy.Install(lite, "initial", true, (percent, status) => {
+                Check(percent > previous && percent <= 94 && !String.IsNullOrWhiteSpace(status), "installation progress");
+                previous = percent;
+            });
+            Check(previous == 94 && !File.Exists(link) && user.DesktopDigest == null, "desktop link requires opt-in");
+            shortcut.Create();
+            var original = Guard.Hash(link);
+            using (File.OpenRead(link)) shortcut.Create();
+            Check(user.DesktopDigest == original && Directory.GetFiles(desktop).Length == 1, "duplicate desktop link");
+            cancel(updated, 94);
+            deploy.Install(updated, "upgraded", false);
+            Check(user.DesktopDigest == original && Guard.Hash(link) == original, "upgrade changed desktop link");
+            deploy.Remove(false, desktop);
+            Check(!File.Exists(link) && user.DesktopDigest == null, "owned desktop link survived uninstall");
+
+            deploy.Install(lite, "reinstalled", false);
+            Seed(desktop, "iGo.lnk");
+            Refuses(shortcut.Create, "existing desktop file overwritten");
+            Check(user.DesktopDigest == null && File.ReadAllText(link) == "synthetic fixture", "adopted unrelated link");
+            File.Move(link, Path.Combine(desktop, "other.lnk"));
+            shortcut.Create();
+            File.WriteAllText(link, "personal edit");
+            deploy.Remove(false, desktop);
+            Check(File.ReadAllText(link) == "personal edit" && user.DesktopDigest == null, "edited link removed");
+            Console.WriteLine("Verified setup progress, cancellation rollback and optional desktop shortcut.");
+        }
+
+        static void CheckRunningUpgrade(string root, Dictionary<string, byte[]> lite, Dictionary<string, byte[]> updated)
+        {
+            string local = Path.Combine(root, "running-upgrade");
+            var paths = new Layout(local, Path.Combine(local, "menu"));
+            var user = new FixtureEntries();
+            var deploy = new Deployment(paths, user);
+            Directory.CreateDirectory(paths.Data);
+            string timers = Path.Combine(paths.Data, "reminders.json");
+            File.WriteAllText(timers, @"{""version"":1,""data"":[{""id"":""p1"",""text"":""test"",""at"":1999999000}]}");
+            string digest = Guard.Hash(timers);
+            var resumed = new List<string>();
+            Action resume = () => {
+                deploy.CheckExecutable();
+                resumed.Add(user.Read().Version);
+            };
+            RunningApp.Update(false, () => deploy.Install(lite, "initial", false), resume);
+            Check(resumed.Count == 0, "unexpected first launch");
+            try
+            {
+                RunningApp.Update(true, () => deploy.Install(updated, "cancelled", true, (percent, text) => {
+                    if (percent >= 85) throw new OperationCanceledException();
+                }), resume);
+                throw new Exception("upgrade cancellation swallowed");
+            }
+            catch (OperationCanceledException) { }
+            user.FailRegistration = true;
+            Refuses(() => RunningApp.Update(true, () => deploy.Install(updated, "failed", true), resume),
+                "upgrade failure swallowed");
+            Check(RunningApp.Update(true, () => deploy.Install(updated, "new", true), resume) == null &&
+                resumed.SequenceEqual(new[] { "initial", "initial", "new" }), "wrong version resumed");
+            RunningApp.Update(false, () => deploy.Install(updated, "idle", true), resume);
+            Check(resumed.Count == 3 && Guard.Hash(timers) == digest, "idle launch or changed deadline");
+            Check(RunningApp.Update(true, () => { }, () => { throw new IOException(); }) != null,
+                "resume failure must be visible after successful install");
+            Console.WriteLine("Verified background resume on upgrade, cancellation and rollback, preserving reminders.");
+        }
+
+        static void CheckCustomLocation(string root, Dictionary<string, byte[]> lite, Dictionary<string, byte[]> updated)
+        {
+            var local = Path.Combine(root, "location-profile");
+            var programs = Path.Combine(root, "location-menu");
+            var defaults = new Layout(local, programs);
+            string parent = Path.Combine(root, @"我的应用 100%\iGo Tools");
+            string custom = Path.Combine(parent, "iGo");
+            var paths = Layout.FromInput(local, programs, parent + "\\");
+            Check(paths.Install == custom && paths.Data == defaults.Data && paths.Shortcut == defaults.Shortcut &&
+                paths.Command == "\"" + custom + "\\iGo.exe\" --login" &&
+                paths.RemoveCommand == "\"" + custom + "\\Uninstall.exe\"", "custom paths and quoted commands");
+            Check(Layout.FromInput(local, programs, paths.Install).Install == custom &&
+                Layout.FromInput(local, programs, defaults.Install).Install == defaults.Install &&
+                Layout.FromInput(local, programs, parent.Replace('\\', '/') + "/").Install == custom,
+                "reconfirming the displayed path must not append a second iGo");
+            foreach (var leaf in new[] { "IGO", "igo", "iGo" })
+                Check(String.Equals(Layout.FromInput(local, programs, Path.Combine(parent, leaf) + "\\").Install,
+                    custom, StringComparison.OrdinalIgnoreCase), "duplicate iGo folder for " + leaf);
+            Check(Layout.NewInstallPath(@"C:\") == @"C:\iGo" && Layout.NewInstallPath("D:/") == @"D:\iGo",
+                "drive root must resolve to its iGo subdirectory");
+            foreach (string bad in new[] { "", "C:", @"C:relative", @"\\host\item", @"\\?\C:\Apps",
+                @"C:\one\..\other", @"C:\CON.txt", @"C:\file:stream", defaults.Data, programs,
+                Path.Combine(local, @"iSpace\rewrite\child"), Path.Combine(root, new string('a', 190)),
+                Path.Combine(root, @"links\iGo\rewrite\cache\app") })
+                Refuses(() => Layout.FromInput(local, programs, bad), "unsafe location accepted: " + bad);
+            // A user can preview several locations and cancel before installing.
+            Check(!Directory.Exists(parent) && !Directory.Exists(local) && !Directory.Exists(programs),
+                "preview created folders before confirmation");
+            var neighbours = new[] { "iGo.exe", "Uninstall.exe", "Readme.txt", "dictionary" }
+                .Select(name => Seed(parent, name)).ToArray();
+            paths = Layout.FromInput(local, programs, parent);
+            Check(paths.Install == custom && !Directory.Exists(custom), "preview modified the selected parent");
+            string personal = Seed(paths.Data, "settings.json");
+            var user = new FixtureEntries();
+            new Deployment(paths, user).Install(lite, "custom", true);
+            Check(user.Login && File.Exists(paths.Executable) && !Directory.Exists(defaults.Install) &&
+                File.Exists(paths.Shortcut) && neighbours.All(p => File.ReadAllText(p) == "synthetic fixture"),
+                "first install must leave same-named files in the parent alone");
+            string unrelated = Seed(custom, "keep.txt");
+            // A subsequent process discovers the original location through the install record.
+            var saved = new Layout(local, programs, custom);
+            var next = new Deployment(saved, user);
+            user.FailRegistration = true;
+            Refuses(() => next.Install(updated, "fail", false), "custom update rollback");
+            Check(user.Login && user.Saved.Version == "custom" &&
+                File.ReadAllBytes(saved.Executable).SequenceEqual(lite["iGo.exe"]), "rollback restored custom install");
+            next.Install(updated, "updated", false);
+            Check(!user.Login && user.Saved.Version == "updated" &&
+                File.ReadAllBytes(saved.Executable).SequenceEqual(updated["iGo.exe"]), "custom upgrade");
+            Check(next.Remove(false) == Guard.Hash(saved.Uninstaller) && !File.Exists(saved.Executable) &&
+                !File.Exists(saved.Shortcut) && File.Exists(personal) && File.Exists(unrelated), "custom removal");
+            next.CheckRemoved(false);
+            Check(neighbours.All(p => File.ReadAllText(p) == "synthetic fixture") &&
+                Directory.GetFileSystemEntries(parent).Length == neighbours.Length + 1,
+                "update or removal changed files in the parent directory");
+
+            // Existing installs may have used the former default or an arbitrary directory name.
+            foreach (string registered in new[] { Path.Combine(local, @"Programs\iGo-Rewrite"),
+                Path.Combine(root, "previous custom location") })
+            {
+                var old = new Layout(local, programs, registered);
+                var existing = new FixtureEntries();
+                new Deployment(old, existing).Install(lite, "original", true);
+                var reopened = new Layout(local, programs, registered);
+                var upgrade = new Deployment(reopened, existing);
+                upgrade.Install(updated, "upgrade", true);
+                Check(reopened.Install == registered && existing.Login && existing.Saved.Version == "upgrade" &&
+                    File.ReadAllBytes(Path.Combine(registered, "iGo.exe")).SequenceEqual(updated["iGo.exe"]) &&
+                    !Directory.Exists(Path.Combine(registered, "iGo")) && !Directory.Exists(defaults.Install),
+                    "upgrade relocated an existing install: " + registered);
+                upgrade.Remove(false);
+                upgrade.CheckRemoved(false);
+            }
+            var other = new Layout(local, programs, Path.Combine(root, "other-application-folder"));
+            string unrelatedFile = Seed(other.Install, "dictionary");
+            var liteOnly = new Deployment(other, new FixtureEntries());
+            liteOnly.Install(lite, "lite", false);
+            liteOnly.Remove(false);
+            Check(File.Exists(unrelatedFile), "unrelated file named dictionary");
+            Console.WriteLine("Verified custom install path, startup, update, rollback and removal.");
         }
 
         static void CheckProfileSelection(string root, Dictionary<string, byte[]> lite, string credential)
@@ -224,18 +417,25 @@ namespace IGoDelivery
             Check(Path.GetFileName(root).StartsWith("verify-delivery-"), "unexpected fixture root");
             var paths = new Layout(Path.Combine(root, "profile"), Path.Combine(root, "menu"));
             Check(paths.ProfileName == "iGo" && paths.Data == Path.Combine(root, @"profile\iGo\rewrite") &&
-                paths.Executable == Path.Combine(root, @"profile\Programs\iGo-Rewrite\iGo.exe") &&
+                paths.Executable == Path.Combine(root, @"profile\Programs\iGo\iGo.exe") &&
                 paths.Shortcut == Path.Combine(root, @"menu\iGo (Windows).lnk"), "new installation paths");
             var user = new FixtureEntries();
             var deploy = new Deployment(paths, user);
             var lite = CheckPackage(args[2], hash);
             var pack = args.Length > 3 ? CheckPackage(args[3], hash) : new Dictionary<string, byte[]>(lite);
+            bool includesDictionary = pack.ContainsKey("dictionary/zh-en.isd");
+            // A dictionary-only build still exercises upgrades from older lite installations.
+            lite.Remove("dictionary/NOTICE.txt");
+            lite.Remove("dictionary/zh-en.isd");
             // Test the transactions with inert files after checking the real
             // package bytes. Never install runnable binaries in a fake profile.
             foreach (var pair in new[] { lite, pack })
                 foreach (var name in pair.Keys.ToArray()) pair[name] = Encoding.UTF8.GetBytes("sample-" + name);
             using (var sample = new MemoryStream(lite["iGo.exe"])) hash = Guard.Hash(sample);
             pack["iGo.exe"] = Encoding.UTF8.GetBytes("updated-version");
+            CheckSetupFlow(root, lite, pack);
+            CheckRunningUpgrade(root, lite, pack);
+            CheckCustomLocation(root, lite, pack);
             string embedded = paths.Target("dictionary/zh-en.isd");
             string baidu = "iGo/rewrite/https/fanyi-api.baidu.com/443:" + Hex("/api/trans/vip/translate\0" + "123456");
             string model = "iGo/rewrite/https/fixture.invalid/443:" + Hex("/v1/chat/completions\0Old-模型");
@@ -309,8 +509,8 @@ namespace IGoDelivery
                 !File.Exists(embedded), "registration failure rollback");
             Console.WriteLine("Checking update, downgrade and preservation");
             deploy.Install(pack, "updated", true);
-            Check(user.Login && File.Exists(embedded) == (args.Length > 3), "upgrade");
-            if (args.Length > 3)
+            Check(user.Login && File.Exists(embedded) == includesDictionary, "upgrade");
+            if (includesDictionary)
             {
                 var previous = user.Read();
                 var dictionary = new[] { embedded, paths.Target("dictionary/NOTICE.txt") };

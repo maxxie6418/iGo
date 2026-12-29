@@ -128,8 +128,31 @@ namespace IGoDelivery
         const string Root = @"Software\Microsoft\Windows\CurrentVersion\";
         const string Run = Root + "Run";
         const string App = Root + @"Uninstall\" + Product;
+        const string DesktopValue = "DesktopShortcutHash";
         readonly Layout paths;
         public UserEntries(Layout paths) { this.paths = paths; }
+
+        static string Literal(RegistryKey key, string name)
+        {
+            var value = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+            if (String.IsNullOrWhiteSpace(value) || key.GetValueKind(name) != RegistryValueKind.String)
+                throw new IOException("安装位置登记不完整，请核对当前账户的 iGo 安装信息。");
+            return value;
+        }
+
+        // Discover the existing location before displaying the upgrade dialog.
+        // Never take an executable path from UninstallString or parse it as a command.
+        internal static string InstalledLocation()
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(App))
+            {
+                if (key == null) return null;
+                string dir = Literal(key, "InstallLocation");
+                if (Literal(key, "UninstallString") != "\"" + Path.Combine(dir, "Uninstall.exe") + "\"")
+                    throw new IOException("安装位置与卸载程序登记不一致，已停止操作。");
+                return dir;
+            }
+        }
 
         // Old installation records belong to the old uninstaller. Never
         // overwrite its startup entry, shortcut, manifest or program files.
@@ -147,8 +170,8 @@ namespace IGoDelivery
                 if (key == null) return null;
                 var files = key.GetValue("OwnedFiles") as string[];
                 var record = new Record { Version = key.GetValue("DisplayVersion") as string };
-                if ((string)key.GetValue("UninstallString") != paths.RemoveCommand ||
-                    (string)key.GetValue("InstallLocation") != paths.Install ||
+                if (Literal(key, "UninstallString") != paths.RemoveCommand ||
+                    Literal(key, "InstallLocation") != paths.Install ||
                     files == null || String.IsNullOrEmpty(record.Version))
                     throw new IOException("发现不同来源或不完整的 iGo 安装登记，已停止操作。");
                 foreach (var row in files)
@@ -217,10 +240,49 @@ namespace IGoDelivery
             }
         }
 
-        public void CreateShortcut(string destination)
+        // Optional, created only after the user confirms the final page.
+        // Updating the program must not reset ownership of a previous shortcut.
+        public string DesktopDigest
+        {
+            get
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(App))
+                {
+                    if (key == null || Literal(key, "InstallLocation") != paths.Install) return null;
+                    var digest = key.GetValue(DesktopValue, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                    return digest != null && key.GetValueKind(DesktopValue) == RegistryValueKind.String &&
+                        Regex.IsMatch(digest, @"\A[A-F0-9]{64}\z") ? digest : null;
+                }
+            }
+            set
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(App, true))
+                {
+                    if (key == null || Literal(key, "InstallLocation") != paths.Install ||
+                        Literal(key, "UninstallString") != paths.RemoveCommand)
+                        throw new IOException("安装登记已变化，无法保存桌面快捷方式信息。");
+                    if (value == null) key.DeleteValue(DesktopValue, false);
+                    else key.SetValue(DesktopValue, value, RegistryValueKind.String);
+                }
+            }
+        }
+
+        static dynamic OpenShortcut(string destination)
         {
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
-            dynamic link = shell.CreateShortcut(destination);
+            return shell.CreateShortcut(destination);
+        }
+
+        internal static bool PointsTo(string destination, string executable)
+        {
+            dynamic link = OpenShortcut(destination);
+            return String.Equals((string)link.TargetPath, executable, StringComparison.OrdinalIgnoreCase)
+                && String.IsNullOrEmpty((string)link.Arguments);
+        }
+
+        public void CreateShortcut(string destination)
+        {
+            dynamic link = OpenShortcut(destination);
             link.TargetPath = paths.Executable;
             link.WorkingDirectory = paths.Install;
             link.IconLocation = paths.Executable + ",0";

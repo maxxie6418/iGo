@@ -1,5 +1,8 @@
-//! NSTextView owns editing, marked text and selection. All Slint callbacks are
+//! NSTextView owns editing, marked text and selection. Text notifications are
 //! queued so formatting a selection cannot re-enter the presentation state.
+#[path = "commands.rs"]
+mod commands;
+
 use super::{
     document::{self, Face},
     lines,
@@ -15,9 +18,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSBezierPath, NSColor, NSEvent,
-    NSEventModifierFlags as Mods, NSFont, NSPasteboard, NSPasteboardType, NSPasteboardTypeRTF,
-    NSPasteboardTypeString, NSResponder, NSText, NSTextDelegate, NSTextInputClient, NSTextView,
-    NSTextViewDelegate, NSView,
+    NSEventModifierFlags as Mods, NSFont, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardType,
+    NSPasteboardTypeRTF, NSPasteboardTypeString, NSResponder, NSText, NSTextDelegate,
+    NSTextInputClient, NSTextView, NSTextViewDelegate, NSView,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSMutableAttributedString, NSNotification, NSObject,
@@ -34,6 +37,7 @@ pub(super) struct Context {
     length: Cell<Option<usize>>,
     // Preserve just the selected fragment, not a second copy of a long note.
     preedit: RefCell<Option<Retained<NSAttributedString>>>,
+    slash: Cell<Option<commands::Slash>>,
 }
 
 define_class!(
@@ -68,6 +72,23 @@ define_class!(
     }
 
     impl NoteView {
+        #[unsafe(method_id(menuForEvent:))]
+        fn menu_for_event(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
+            self.context_menu(Some(event))
+        }
+
+        #[unsafe(method(igoNoteAction:))]
+        fn menu_action(&self, item: &NSMenuItem) {
+            self.run_menu_action(item);
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn resign(&self) -> bool {
+            self.close_slash();
+            // SAFETY: Forward the responder change to NSTextView.
+            unsafe { msg_send![super(self), resignFirstResponder] }
+        }
+
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
         fn set_marked(&self, text: &AnyObject, selected: NSRange, replacement: NSRange) {
             if !self.composing() {
@@ -108,6 +129,9 @@ define_class!(
                     )
                 }.drawAtPoint(NSPoint::new(origin.x + 5., origin.y + 1.));
             }
+            if !self.composing() {
+                self.draw_slash();
+            }
         }
 
         #[unsafe(method(performKeyEquivalent:))]
@@ -123,13 +147,19 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             if !self.shortcut(event) {
+                let before = self.selectedRange();
+                let composing = self.composing();
                 // SAFETY: Forward all ordinary input and IME events unchanged.
                 let _: () = unsafe { msg_send![super(self), keyDown: event] };
+                self.after_input(before, composing, event);
             }
         }
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
+            if self.click_slash(event) {
+                return;
+            }
             // A native click bypasses the Slint toolbar's pointer handlers.
             // Leave F6 mode even when the click only toggles a checkbox.
             if let Some(ui) = self.ivars().ui.upgrade() && ui.get_tool_focus() >= 0 {
@@ -158,6 +188,13 @@ define_class!(
             }
             // SAFETY: All clicks outside task marks retain standard selection.
             let _: () = unsafe { msg_send![super(self), mouseDown: event] };
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn wheel(&self, event: &NSEvent) {
+            self.close_slash();
+            // SAFETY: Forward the original scroll event to NSTextView.
+            let _: () = unsafe { msg_send![super(self), scrollWheel: event] };
         }
 
         #[unsafe(method(paste:))]
@@ -191,6 +228,7 @@ impl NoteView {
             layout_width: Cell::default(),
             length: Cell::default(),
             preedit: RefCell::default(),
+            slash: Cell::default(),
         });
         let frame = NSRect::new(NSPoint::default(), size);
         // SAFETY: initWithFrame: creates and retains the standard NSTextView
@@ -584,6 +622,8 @@ impl NoteView {
         font.heading as i32
             | ((font.bold as i32) << 1)
             | ((font.italic as i32) << 2)
+            | ((font.underline as i32) << 7)
+            | ((font.strike as i32) << 8)
             | marker.mask()
     }
 
@@ -649,50 +689,74 @@ impl NoteView {
     }
 
     pub(super) fn format(&self, op: &str) -> bool {
-        let selection = self.selectedRange();
+        self.apply_format(op, None)
+    }
+
+    fn apply_format(&self, op: &str, trigger: Option<NSRange>) -> bool {
+        self.close_slash();
+        let selection = trigger.unwrap_or_else(|| self.selectedRange());
         match op {
-            "heading" | "bold" | "italic" => {
+            "bold" | "italic" | "underline" | "strike" | "clear" => {
                 let old = self.face();
                 let change = |mut face: Face| {
                     match op {
-                        "heading" => face.heading = !old.heading,
                         "bold" => face.bold = !old.bold,
-                        _ => face.italic = !old.italic,
+                        "italic" => face.italic = !old.italic,
+                        "underline" => face.underline = !old.underline,
+                        "strike" => face.strike = !old.strike,
+                        _ => {
+                            face = Face {
+                                heading: face.heading,
+                                ..Face::default()
+                            }
+                        }
                     }
                     face
                 };
-                let span = if op == "heading" {
-                    self.string().lineRangeForRange(selection)
-                } else {
-                    selection
-                };
-                if span.is_empty() {
+                if selection.is_empty() {
                     self.set_face(change(old));
                     self.post("note-selection");
                     return true;
                 }
-                let fragment = self.contents().attributedSubstringFromRange(span);
+                let fragment = self.contents().attributedSubstringFromRange(selection);
                 let styled = document::styled(&fragment, false, change);
-                let applied = self.replace(span, &styled, selection);
-                // Replacing a whole line leaves the previous typing attributes
-                // at its end. Keep the next keystroke and the toolbar in sync.
-                if applied && selection.is_empty() {
-                    self.set_face(change(old));
-                }
-                applied
+                self.replace(selection, &styled, selection)
             }
-            "task" | "bullet" | "number" => {
-                let (range, value, updated) = lines::convert(&self.contents(), selection, op);
-                self.replace(range, &value, updated)
+            "plain" | "heading" | "task" | "bullet" | "number" | "quote" => {
+                let old = self.face();
+                let heading = op == "heading" && !old.heading;
+                let (range, value, updated) =
+                    lines::convert(&self.contents(), selection, op, trigger.is_some(), heading);
+                if (!range.is_empty() || value.length() > 0)
+                    && !self.replace(range, &value, updated)
+                {
+                    return false;
+                }
+                if updated.is_empty() && matches!(op, "plain" | "heading") {
+                    // TextKit loses typing attributes when removing the last
+                    // characters of an empty heading, e.g. after "## ".
+                    self.set_face(Face { heading, ..old });
+                    self.post("note-selection");
+                }
+                true
             }
             "rule" => {
+                // Only a recognized shortcut may replace text with a divider.
+                if trigger.is_none() && !selection.is_empty() {
+                    return false;
+                }
                 let start = self.string().lineRangeForRange(selection).location;
                 let before = if start == selection.location {
                     ""
                 } else {
                     "\n"
                 };
-                self.insert(&Face::default().string(&format!("{before}{RULE}\n")))
+                let line = Face::default().string(&format!("{before}{RULE}\n"));
+                self.replace(
+                    selection,
+                    &line,
+                    NSRange::new(selection.location + line.length(), 0),
+                )
             }
             _ => false,
         }
@@ -726,6 +790,12 @@ impl NoteView {
         let code = event.keyCode();
         let cmd = flags == Mods::Command;
         let plain = flags.is_empty();
+        if plain && self.command_key(code) {
+            return true;
+        }
+        if flags.intersects(Mods::Command | Mods::Control) {
+            self.close_slash();
+        }
         let action = match code {
             48 if flags == Mods::Shift
                 && self
@@ -756,6 +826,9 @@ impl NoteView {
             36 | 76 if plain => return self.newline(),
             11 if cmd => return self.format("bold"),
             34 if cmd => return self.format("italic"),
+            32 if cmd => return self.format("underline"),
+            7 if flags == (Mods::Shift | Mods::Command) => return self.format("strike"),
+            42 if cmd => return self.format("clear"),
             // SAFETY: A nil sender is allowed for standard edit actions.
             0 if cmd => {
                 unsafe { self.selectAll(None) };
@@ -773,20 +846,8 @@ impl NoteView {
                 self.read_board(&NSPasteboard::generalPasteboard(), true);
                 return true;
             }
-            6 if flags == (Mods::Shift | Mods::Command) => {
-                if let Some(undo) = self.undoManager()
-                    && undo.canRedo()
-                {
-                    undo.redo()
-                }
-                return true;
-            }
-            6 if cmd => {
-                if let Some(undo) = self.undoManager()
-                    && undo.canUndo()
-                {
-                    undo.undo()
-                }
+            6 if cmd || flags == (Mods::Shift | Mods::Command) => {
+                self.undo_redo(!cmd);
                 return true;
             }
             _ => return false,

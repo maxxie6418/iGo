@@ -144,6 +144,30 @@ fn verify_bindings(ui: &App) {
     if !ui.get_collapsed() {
         click_at(ui, 30., 30.);
     }
+    // Rebinding mode switching must keep the same first step, even with apps alone.
+    press(ui, Key::F1);
+    option("key-2");
+    press(ui, Key::F8);
+    binding("save");
+    for id in ["page-files", "page-translation", "page-chat"] {
+        option(id);
+    }
+    press(ui, Key::Escape);
+    assert!(ui.get_collapsed() && ui.get_modes().row_count() == 1);
+    press(ui, Key::F8);
+    assert!(ui.get_home() && !ui.get_collapsed());
+    press(ui, Key::F8);
+    assert!(ui.get_home() && !ui.get_collapsed());
+    press(ui, Key::F1);
+    for id in ["page-files", "page-translation", "page-chat"] {
+        option(id);
+    }
+    option("key-2");
+    binding("reset");
+    binding("save");
+    press(ui, Key::Escape);
+    ui.invoke_command("browse".into());
+    assert!(ui.get_collapsed());
 }
 fn edit_options(ui: &App, sheet: &str, ids: &[&str]) {
     ui.invoke_action("option".into(), format!("detail-{sheet}").into());
@@ -353,7 +377,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         input_cases::verify(&ui, &ctl);
         blur::verify(&ui, &ctl);
         assert!(ui.get_collapsed());
-        press(&ui, Key::DownArrow);
+        press(&ui, Key::Tab);
+        assert!(ui.get_home() && !ui.get_collapsed() && ui.get_mode() == "apps");
+        assert!(ui.invoke_keyboard(Key::Tab.into(), false, false, false, true));
+        assert!(ui.get_home() && !ui.get_collapsed());
         let origin = ui.window().position();
         assert_eq!(ui.get_modes().row_count(), 4);
         assert!(ui.get_starter() && ui.get_home());
@@ -526,6 +553,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(ui.get_connection(), "model");
         press(&ui, Key::Escape);
         assert!(ui.get_settings() && ui.get_connection().is_empty());
+        language_cases::verify_prompts(&ui);
         press(&ui, Key::Escape);
         assert!(ui.get_chatting());
         assert_eq!(ui.get_query(), "Light");
@@ -712,6 +740,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.invoke_action("category".into(), "3".into());
         edit_options(&ui, "files", &["files"]);
         press(&ui, Key::Escape);
+        assert!(ui.get_collapsed());
+        press(&ui, Key::Tab);
+        assert!(ui.get_home() && !ui.get_collapsed());
         press(&ui, Key::Tab);
         assert!(!ui.get_file_mode() && !ui.get_files_enabled() && ui.get_translating());
         press(&ui, Key::Backspace);
@@ -1025,6 +1056,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(loaded.usage.favorites, ["sample-2"]);
         assert!(!loaded.search.pinyin);
         assert!(!loaded.tools.cloud);
+        assert_eq!(loaded.tools.prompt(true), "先给结论");
+        assert_eq!(
+            loaded.tools.prompt(false),
+            storage::Tools::default_prompt(false)
+        );
         ui.hide()?;
         println!(
             "Slint: modes, draft, unconfigured service, composition, selection, search, settings, favorites, completion and recovery passed"

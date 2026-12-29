@@ -132,6 +132,10 @@ foreach($round in 1..3){
         if($round -eq 1){
             [FileProbe]::Key($app,$p.Handle,9)
             Start-Sleep -Milliseconds 300
+            $p=Get-BookmarkPanel
+            if(!$p.Expanded){throw 'First Tab did not expand apps'}
+            [FileProbe]::Key($app,$p.Handle,9)
+            Start-Sleep -Milliseconds 300
             [WindowProbe]::Key($app,(Get-BookmarkPanel),0x56)
             Start-Sleep -Milliseconds 1200
             $p=Get-BookmarkPanel

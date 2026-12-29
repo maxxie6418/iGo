@@ -1,6 +1,8 @@
 //! No credentials, translation text or conversation history in preferences.
 use serde::{Deserialize, Serialize};
 
+const PROMPT_LIMIT: usize = 2000;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Provider {
     #[default]
@@ -65,6 +67,11 @@ pub struct Tools {
     pub google_configured: bool,
     pub baidu_id: String,
     pub model_ids: std::collections::BTreeMap<String, String>,
+    // Empty means use the current built-in prompt, including after an upgrade.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub translation_prompt: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub chat_prompt: String,
 }
 impl Default for Tools {
     fn default() -> Self {
@@ -85,12 +92,51 @@ impl Default for Tools {
             google_configured: false,
             baidu_id: String::new(),
             model_ids: Default::default(),
+            translation_prompt: String::new(),
+            chat_prompt: String::new(),
         }
     }
 }
 impl Tools {
     pub(super) fn unchanged(&self) -> bool {
         self == &Self::default()
+    }
+    pub fn default_prompt(chat: bool) -> &'static str {
+        if chat {
+            "你是 iGo 的 AI 对话助手。结合当前对话理解追问，用用户指定的语言回答，未指定时沿用用户的语言，无法判断时用简体中文。先给出直接、简洁的回答，必要时补充步骤或示例。不确定时说明原因，不要声称已查看或操作用户的设备。"
+        } else {
+            "你是专业的中英翻译。结合上下文辨别词义，准确传达原意，保留原文的语气和体裁。译文自然流畅，专有名词和术语前后一致。"
+        }
+    }
+    pub fn prompt(&self, chat: bool) -> &str {
+        let text = if chat {
+            &self.chat_prompt
+        } else {
+            &self.translation_prompt
+        }
+        .trim();
+        if text.is_empty() || text.chars().count() > PROMPT_LIMIT {
+            Self::default_prompt(chat)
+        } else {
+            text
+        }
+    }
+    pub fn set_prompt(&mut self, chat: bool, text: &str) -> Result<(), &'static str> {
+        let text = text.trim();
+        if text.chars().count() > PROMPT_LIMIT {
+            return Err("提示词不能超过 2000 个字符");
+        }
+        let slot = if chat {
+            &mut self.chat_prompt
+        } else {
+            &mut self.translation_prompt
+        };
+        if text == Self::default_prompt(chat) {
+            slot.clear();
+        } else {
+            text.clone_into(slot);
+        }
+        Ok(())
     }
     pub fn enabled(&self, p: Provider) -> bool {
         match p {
@@ -120,6 +166,41 @@ impl Tools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prompts_load_old_preferences_and_only_store_overrides() {
+        let mut tools: Tools = serde_json::from_str(r#"{"model":"kept","cloud":false}"#).unwrap();
+        assert_eq!(tools.prompt(false), Tools::default_prompt(false));
+        assert_eq!(tools.prompt(true), Tools::default_prompt(true));
+        assert_ne!(tools.prompt(false), tools.prompt(true));
+        let before = serde_json::to_value(&tools).unwrap();
+        assert!(before.get("chat_prompt").is_none() && before.get("translation_prompt").is_none());
+
+        tools
+            .set_prompt(false, "  语气自然。\n保持术语一致。  ")
+            .unwrap();
+        tools.set_prompt(true, "简洁回答。").unwrap();
+        let mut restored: Tools =
+            serde_json::from_value(serde_json::to_value(&tools).unwrap()).unwrap();
+        assert_eq!(restored.prompt(false), "语气自然。\n保持术语一致。");
+        assert_eq!(restored.prompt(true), "简洁回答。");
+        restored
+            .set_prompt(false, Tools::default_prompt(false))
+            .unwrap();
+        assert_eq!(restored.prompt(true), "简洁回答。");
+        restored.set_prompt(true, "   \n").unwrap();
+        assert_eq!(serde_json::to_value(restored).unwrap(), before);
+    }
+
+    #[test]
+    fn prompt_limit_counts_unicode_characters_without_truncating_edits() {
+        let mut tools = Tools::default();
+        let text = "🌏".repeat(PROMPT_LIMIT);
+        tools.set_prompt(true, &text).unwrap();
+        assert!(tools.set_prompt(true, &format!("{text}字")).is_err());
+        assert_eq!(tools.prompt(true), text);
+        assert_eq!(tools.prompt(false), Tools::default_prompt(false));
+    }
+
     #[test]
     fn enabled_default_or_last_only() {
         let mut t = Tools {

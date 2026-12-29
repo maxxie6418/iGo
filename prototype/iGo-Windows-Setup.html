@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iGo · Windows 安装原型</title>
+<style>
+  :root {
+    font: 14px/1.5 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;
+    color: #212529;
+    background: #bcdcf3;
+    --blue: #096fc9;
+    --muted: #606e7c;
+    --shadow: 0 28px 76px -15px #0a254650, 0 12px 32px -12px #112b4e35, 0 1px 5px #1e334c27;
+  }
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; grid-template-rows: auto 1fr auto }
+  svg { flex: none; vertical-align: middle }
+  .icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round }
+  button, textarea, input { font: inherit; color: inherit }
+  button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; background: none; padding: 0; cursor: pointer }
+  :focus-visible { outline: 3px solid #74c0fc; outline-offset: 2px }
+  button:disabled { opacity: .46; cursor: default }
+  #wallpaper { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1 }
+  .masthead { display: flex; align-items: center; justify-content: space-between; min-height: 68px; padding: 14px 3%; gap: 8px; color: #193a5a }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 14px }
+  .brand strong { font: 700 24px/1 "Segoe UI",sans-serif; letter-spacing: -1.2px }
+  .brand span { border-left: 1px solid #284f7566; padding-left: 15px; margin-left: 5px; line-height: 17px }
+  .notice { font-size: 13px; color: #35536e }
+  main { display: grid; place-items: center; padding: 14px 16px; min-width: 0; grid-template-columns: minmax(0,1fr); position: relative }
+  .window {
+    width: min(540px,100%); background: #fff; border-radius: 12px; box-shadow: var(--shadow);
+    outline: 1px solid #25415e29; overflow: clip; z-index: 1;
+  }
+  .titlebar { height: 38px; display: flex; align-items: center; gap: 9px; padding-left: 15px; font-size: 12.5px; color: #39424c }
+  #close { margin-left: auto; width: 46px; height: 100% }
+  #close:hover { background: #c42b1c; color: white }
+  .body { padding: 15px 34px 28px }
+  .identity { display: flex; align-items: center; gap: 18px; margin-bottom: 27px }
+  .tile { width: 64px; height: 64px; position: relative; flex: none; filter: drop-shadow(0 2px 2px #4743371b) }
+  .tile > svg { width: 100%; height: 100% }
+  .badge { position: absolute; bottom: -4px; right: -5px; width: 26px; height: 26px; background: #168452; color: #fff; border: 3px solid white; border-radius: 50%; display: grid; place-items: center }
+  .badge svg { width: 15px; stroke-width: 3 }
+  h1 { font-size: 25px; font-weight: 600; line-height: 1.35; margin: 0; letter-spacing: -.4px }
+  p { margin: 0 }
+  .version { font-size: 13px; color: var(--muted); margin-top: 5px }
+  .stage { min-height: 135px }
+  .label { font-weight: 600; display: block; margin-bottom: 8px }
+  .path-row { display: flex; gap: 9px; align-items: flex-start }
+  #folder {
+    display: block; flex: 1; min-width: 0; resize: none; overflow: hidden; overflow-wrap: anywhere;
+    padding: 7px 11px; height: 36px; line-height: 20px; border-radius: 5px;
+    border: 1px solid #cfd5db; border-bottom-color: #8e959e; color: #27333e; outline: none;
+  }
+  #folder:focus { border-bottom-color: var(--blue); box-shadow: inset 0 -1px var(--blue) }
+  #folder[aria-invalid="true"] { border-bottom-color: #b22820 }
+  #hint { margin: 7px 0 18px; font-size: 12.5px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere }
+  #hint.error { color: #b22820 }
+  .check { position: relative; display: flex; width: fit-content; align-items: center; gap: 10px; cursor: pointer; line-height: 24px }
+  .check input { appearance: none; margin: 0; width: 18px; height: 18px; flex: none; border: 1px solid #818a94; border-radius: 4px; background: #fff; cursor: pointer }
+  .check input:checked { background: var(--blue); border-color: var(--blue) }
+  .check input:checked + span::before { content: ""; position: absolute; top: 5px; left: 6px; width: 5px; height: 9px; border: solid white; border-width: 0 2px 2px 0; transform: rotate(45deg) }
+  .check:hover input { border-color: var(--blue) }
+  .check + .check { margin-top: 13px }
+  .button {
+    min-width: 94px; padding: 6px 17px; min-height: 36px; background: white; border: 1px solid #d8dde3;
+    border-bottom-color: #c9d0d8; border-radius: 6px; box-shadow: 0 1px 2px #12243c08;
+  }
+  .button:hover { background: #f7f9fb }
+  .button:active { background: #eaf0f5; box-shadow: none }
+  .primary { min-width: 108px; color: #fff; background: var(--blue); border-color: #126bbe; border-bottom-color: #01549d }
+  .primary:enabled:hover { background: #187cd5 }
+  .primary:enabled:active { background: #075798 }
+  #browse { font-size: 13px; padding: 6px 12px; min-width: 84px }
+  .actions { display: flex; align-items: center; justify-content: flex-end; padding: 17px 26px; gap: 10px; border-top: 1px solid #e8edf1; background: #f6f8fa }
+  .scope { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); margin-right: auto }
+  .scope .icon { width: 16px }
+  .status { display: flex; align-items: center; justify-content: space-between; font-weight: 600; padding-top: 6px }
+  #percent { color: var(--blue); font-size: 16px; font-variant-numeric: tabular-nums }
+  .track { background: #e5ebf1; height: 8px; margin: 14px 0 19px; border-radius: 8px; overflow: hidden }
+  #bar { width: 100%; height: 100%; background: linear-gradient(90deg,#0b69c2,#258cea); border-radius: inherit; transform-origin: left; transform: scaleX(0) }
+  .target { display: flex; gap: 8px; align-items: flex-start; color: var(--muted); font-size: 13px; overflow-wrap: anywhere }
+  .target svg { margin-top: 1px }
+  #complete { padding-top: 3px }
+  .hotkey { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; color: var(--muted); font-size: 13px; margin-top: 23px }
+  kbd { display: inline-block; font: 12px/21px "Segoe UI","Microsoft YaHei UI",sans-serif; padding: 0 6px; border: 1px solid #d9dfe6; border-bottom-width: 2px; border-radius: 5px; color: #41505e; background: #f9fafb }
+  dialog { width: min(400px, calc(100% - 36px)); background: white; border-radius: 12px; padding: 21px; border: 1px solid #e5ebf1; color: inherit; box-shadow: var(--shadow) }
+  dialog::backdrop { background: #0b263d38 }
+  dialog h2 { font-size: 17px; margin: 0 0 6px }
+  dialog p { color: var(--muted); font-size: 13px; margin-bottom: 16px }
+  .sample { width: 100%; justify-content: flex-start; padding: 10px; overflow-wrap: anywhere; text-align: left; gap: 11px; border-radius: 6px }
+  .sample:hover { background: #edf6ff }
+  .sample svg { color: var(--blue) }
+  dialog form { text-align: right; margin-top: 15px }
+  .glass { border: 1px solid #ffffff89; background: #eef7ffd1; backdrop-filter: blur(22px); box-shadow: 0 4px 20px #1c3f6626,0 1px 3px #1c3f661c }
+  .dock { justify-self: center; margin: 14px 0 21px; display: flex; align-items: center; border-radius: 16px; padding: 5px; gap: 4px; color: #183755 }
+  .dock button { height: 40px; padding: 0 17px; border-radius: 11px; white-space: nowrap }
+  .dock button:hover { background: #ffffff75 }
+  .dock [aria-current="step"] { color: #006fce; background: white; font-weight: 600; box-shadow: 0 1px 5px #3555781c }
+  .dock [aria-current="step"]:hover { background: white }
+  .divider { height: 19px; width: 1px; background: #36547738; margin: 0 3px }
+  #reset { padding: 0; width: 40px }
+  #shortcut { position: absolute; top: 18px; left: 3%; width: 75px; padding: 8px; border-radius: 6px; flex-direction: column; color: #122c42; font-weight: 600; text-shadow: 0 0 4px white }
+  #shortcut:hover { background: #ffffff38 }
+  #shortcut .tile { width: 46px; height: 46px }
+  #shortcut .arrow { position: absolute; left: -2px; bottom: -2px; color: #194285; background: white; width: 16px; height: 16px; font: bold 15px/16px "Segoe UI",sans-serif }
+  #launcher { display: flex; align-items: center; width: min(610px,100%); border-radius: 14px; gap: 15px; padding: 16px 19px; color: #50667d; font-size: 18px; box-shadow: var(--shadow) }
+  #launcher button { margin-left: auto; border-radius: 5px; width: 29px; height: 29px }
+  #launcher button:hover { background: #ffffff96 }
+  @media (max-width: 540px) {
+    .masthead { padding: 14px 17px; min-height: 55px }
+    .brand { font-size: 13px; gap: 6px }
+    .notice { font-size: 0 }
+    .notice::after { font-size: 12px; content: "仅预览" }
+    .body { padding: 12px 21px 24px }
+    .identity { gap: 14px; margin-bottom: 25px }
+    .tile { width: 54px; height: 54px }
+    h1 { font-size: 22px }
+    .version { font-size: 12px }
+    .scope { display: none }
+    .actions { padding: 14px 21px }
+    #browse { min-width: 60px; padding: 6px 10px }
+    #browse svg { display: none }
+    .dock { gap: 1px; border-radius: 13px; padding: 4px }
+    .dock button { padding: 0 12px; font-size: 13px; height: 36px; border-radius: 9px }
+    .dock button:not(#reset) svg { display: none }
+    #reset { width: 34px }
+    .hotkey { gap: 4px; font-size: 12px }
+  }
+  @media (max-height: 560px) {
+    .masthead { min-height: 40px; padding-block: 6px }
+    main { padding-block: 6px }
+    .dock { margin: 6px 0 10px }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="tile" x1=".1" x2=".92" y1="0" y2="1">
+      <stop stop-color="#fbfaf5"/><stop offset=".49" stop-color="#f5f3ed"/><stop offset="1" stop-color="#e7e5de"/>
+    </linearGradient>
+    <symbol id="mark" viewBox="16 15 74 76">
+      <path fill="#212323" d="M78 39H65C63 33 58 30 50 30C39 30 33 38 33 50S39 70 50 70C58 70 65 65 65 57H50V46H78V66H69L68 71C63 78 56 81 47 81C30 81 20 68 20 50C20 31 32 19 50 19C65 19 75 26 78 39Z"/>
+      <circle cx="79" cy="79" r="7.2" fill="#ff552b"/>
+    </symbol>
+    <symbol id="logo" viewBox="0 0 100 100">
+      <rect width="100" height="100" rx="27" fill="url(#tile)"/>
+      <use href="#mark" x="16" y="15" width="74" height="76"/>
+    </symbol>
+    <symbol id="cross" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+    <symbol id="folder-icon" viewBox="0 0 24 24"><path d="M3 19V6q0-2 2-2h5l2 3h7q2 0 2 2v1M3 19l2.5-8H22l-2.5 8q-.3 1-2 1H4q-1 0-1-1Z"/></symbol>
+    <symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="7.5" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></symbol>
+    <symbol id="settings" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+    <symbol id="loading" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1-9 9M3.5 8.5l.6-1.1M7 4.5l1.3-.8M12 8v5l3 2"/></symbol>
+    <symbol id="tick" viewBox="0 0 24 24"><path d="m6 12 4 4 8-9"/></symbol>
+    <symbol id="done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="m7.5 12 3 3 6-6"/></symbol>
+    <symbol id="again" viewBox="0 0 24 24"><path d="M4 10a8.5 8.5 0 1 1 1 7M4 4v6h6"/></symbol>
+  </defs>
+</svg>
+<canvas id="wallpaper" aria-hidden="true"></canvas>
+<header class="masthead">
+  <div class="brand"><svg width="30" height="30" aria-hidden="true"><use href="#mark"/></svg><strong>iGo</strong><span>Windows 安装原型</span></div>
+  <span class="notice">仅供预览，不会实际安装</span>
+</header>
+<main>
+  <section class="window" id="installer" aria-labelledby="title">
+    <div class="titlebar">
+      <svg width="16" height="16" aria-hidden="true"><use href="#mark"/></svg>iGo 安装程序
+      <button id="close" aria-label="关闭安装程序" title="关闭"><svg class="icon"><use href="#cross"/></svg></button>
+    </div>
+    <div class="body">
+      <div class="identity">
+        <div class="tile" aria-hidden="true">
+          <svg><use href="#logo"/></svg>
+          <span class="badge" id="badge" hidden><svg class="icon"><use href="#tick"/></svg></span>
+        </div>
+        <div>
+          <h1 id="title" aria-live="polite">安装 iGo</h1>
+          <p class="version">v0.14.1-dev.4　·　Windows x64</p>
+        </div>
+      </div>
+      <div class="stage" id="setup">
+        <label class="label" for="folder">安装位置</label>
+        <div class="path-row">
+          <textarea id="folder" rows="1" spellcheck="false" aria-describedby="hint" autocomplete="off">C:\Users\Demo\AppData\Local\Programs\iGo</textarea>
+          <button class="button" id="browse" aria-haspopup="dialog"><svg class="icon"><use href="#folder-icon"/></svg>浏览</button>
+        </div>
+        <p id="hint"></p>
+        <label class="check"><input type="checkbox" id="startup"><span>登录 Windows 时在后台启动</span></label>
+      </div>
+      <div class="stage" id="progress" hidden>
+        <div class="status"><span id="operation" aria-live="polite"></span><span id="percent"></span></div>
+        <div class="track" role="progressbar" aria-label="安装进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="bar"></div>
+        </div>
+        <div class="target"><svg class="icon"><use href="#folder-icon"/></svg><span id="target"></span></div>
+      </div>
+      <div class="stage" id="complete" hidden>
+        <label class="check"><input type="checkbox" checked id="launch"><span>立即打开 iGo</span></label>
+        <label class="check"><input type="checkbox" id="desktop"><span>创建桌面快捷方式</span></label>
+        <p class="hotkey">运行时，按 <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>空格</kbd> 呼出 iGo</p>
+      </div>
+    </div>
+    <footer class="actions">
+      <span class="scope"><svg class="icon"><use href="#user"/></svg>仅当前用户</span>
+      <button class="button" id="cancel">取消</button>
+      <button class="button primary" id="install">安装</button>
+      <button class="button primary" id="finish" hidden>完成</button>
+    </footer>
+  </section>
+  <button hidden id="shortcut" aria-label="打开桌面上的 iGo">
+    <span class="tile"><svg><use href="#logo"/></svg><span class="arrow">↗</span></span>iGo
+  </button>
+  <div hidden class="glass" id="launcher">
+    <svg width="27" height="27" aria-hidden="true"><use href="#mark"/></svg>搜索应用
+    <button id="hide-launcher" aria-label="收起 iGo"><svg class="icon"><use href="#cross"/></svg></button>
+  </div>
+</main>
+<nav class="dock glass" aria-label="切换原型画面">
+  <button data-step="setup" aria-current="step"><svg class="icon"><use href="#settings"/></svg>安装设置</button>
+  <button data-step="progress"><svg class="icon"><use href="#loading"/></svg>安装进度</button>
+  <button data-step="complete"><svg class="icon"><use href="#done"/></svg>安装完成</button>
+  <span class="divider"></span>
+  <button id="reset" aria-label="重新演示" title="重新演示"><svg class="icon"><use href="#again"/></svg></button>
+</nav>
+<dialog id="picker" aria-labelledby="pick-label">
+  <h2 id="pick-label">选择安装目录</h2>
+  <p>以下是示例目录，也可以回到安装设置直接输入路径。</p>
+  <div id="choices"></div>
+  <form method="dialog"><button class="button">取消</button></form>
+</dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const folder = $('folder');
+const titles = { setup: '安装 iGo', progress: '正在安装 iGo', complete: '安装完成' };
+const tabs = document.querySelectorAll('[data-step]');
+let current, frame;
+
+// 仅在页面内演示路径和安装过程，不访问文件系统。
+function destination(value) {
+  const path = value.trim().replaceAll('/', '\\');
+  if (!/^[a-z]:\\/i.test(path) || /[<>:"|?*\x00-\x1f]/.test(path.slice(2))) return '';
+  const parts = path.split(/\\+/).filter(Boolean);
+  if (parts.slice(1).some(part => /[. ]$/.test(part))) return '';
+  if (parts.at(-1).toLowerCase() !== 'igo') parts.push('iGo');
+  return parts.join('\\');
+}
+
+function updateFolder(commit = false) {
+  const target = destination(folder.value);
+  if (commit && target) folder.value = target;
+  const invalid = !target;
+  $('install').disabled = invalid;
+  folder.setAttribute('aria-invalid', String(invalid));
+  $('hint').classList.toggle('error', invalid);
+  $('hint').textContent = invalid ? '请输入包含盘符的完整路径，例如 D:\\Apps。'
+    : target !== folder.value ? '将安装到 ' + target : '选择父目录后，安装时会自动创建 iGo 文件夹。';
+  folder.style.height = 'auto';
+  folder.style.height = folder.scrollHeight + 2 + 'px';
+}
+folder.addEventListener('input', () => updateFolder());
+folder.addEventListener('blur', () => updateFolder(true));
+folder.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault();
+    folder.blur();
+  }
+});
+
+for (const path of ['C:\\Users\\Demo\\AppData\\Local\\Programs', 'D:\\Apps', 'E:\\常用软件\\效率工具', 'D:\\Apps\\iGo']) {
+  const button = document.createElement('button');
+  button.className = 'sample';
+  button.innerHTML = '<svg class="icon"><use href="#folder-icon"/></svg>';
+  button.append(path);
+  button.onclick = () => {
+    folder.value = path;
+    updateFolder(true);
+    $('picker').close();
+  };
+  $('choices').append(button);
+}
+$('browse').onclick = () => $('picker').showModal();
+
+function runProgress() {
+  const tasks = [
+    [0, '正在准备安装…'], [12, '正在解压安装包…'], [39, '正在复制应用文件…'],
+    [74, '正在创建开始菜单快捷方式…'], [88, '正在保存启动设置…'], [96, '正在检查安装文件…']
+  ];
+  const start = performance.now();
+  let previous = -1;
+  function paint(now) {
+    const value = Math.min(100, Math.floor((now - start) / 62));
+    if (value !== previous) {
+      previous = value;
+      const label = tasks.findLast(([at]) => at <= value)[1];
+      if ($('operation').textContent !== label) $('operation').textContent = label;
+      $('percent').textContent = value + '%';
+      $('bar').style.transform = 'scaleX(' + value / 100 + ')';
+      $('bar').parentElement.setAttribute('aria-valuenow', value);
+    }
+    if (now - start >= 6500) show('complete');
+    else frame = requestAnimationFrame(paint);
+  }
+  paint(start);
+}
+
+function show(step) {
+  cancelAnimationFrame(frame);
+  current = step;
+  $('launcher').hidden = $('shortcut').hidden = true;
+  $('installer').hidden = !step;
+  for (const tab of tabs) {
+    if (tab.dataset.step === step) tab.setAttribute('aria-current', 'step');
+    else tab.removeAttribute('aria-current');
+  }
+  if (!step) return;
+  for (const id of Object.keys(titles)) $(id).hidden = id !== step;
+  $('title').textContent = titles[step];
+  $('install').hidden = step !== 'setup';
+  $('cancel').hidden = step === 'complete';
+  $('badge').hidden = $('finish').hidden = step !== 'complete';
+  if (step === 'setup') updateFolder();
+  if (step === 'progress') {
+    $('target').textContent = destination(folder.value) || folder.defaultValue;
+    runProgress();
+  }
+}
+for (const tab of tabs) tab.onclick = () => show(tab.dataset.step);
+$('install').onclick = () => show('progress');
+$('cancel').onclick = () => show(current === 'progress' ? 'setup' : null);
+$('close').onclick = () => show(null);
+$('finish').onclick = () => {
+  show(null);
+  $('shortcut').hidden = !$('desktop').checked;
+  $('launcher').hidden = !$('launch').checked;
+};
+$('shortcut').onclick = () => { $('launcher').hidden = false; };
+$('hide-launcher').onclick = () => { $('launcher').hidden = true; };
+$('reset').onclick = () => {
+  folder.value = folder.defaultValue;
+  for (const box of document.querySelectorAll('input')) box.checked = box.defaultChecked;
+  show('setup');
+};
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || $('picker').open) return;
+  if (current === 'progress') show('setup');
+  else if (current) show(null);
+  else $('launcher').hidden = true;
+});
+
+// 与 iGo-v2.html 共用同一幅离线桌面背景。
+function paintLandscape(canvas, isDark, w=canvas.clientWidth, h=canvas.clientHeight) {
+  if (w < 1 || h < 1) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(3800000 / (w*h)));
+  canvas.width = Math.round(w*dpr);
+  canvas.height = Math.round(h*dpr);
+  const g = canvas.getContext('2d', { alpha: false });
+  const W = 1600, H = 1000, lake = 666, sx = canvas.width/W, sy = canvas.height/H;
+  const ratio = Math.min(sy/sx, 1.7);
+  g.setTransform(sx, 0, 0, sy, 0, 0);
+  let seed = 819103;
+  function rand() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  const lut = Array.from({length: 1024}, () => 2*rand()-1);
+  function noise(x) {
+    const i = Math.floor(x), t = x-i;
+    return lut[i&1023] + (lut[(i+1)&1023]-lut[i&1023]) * t*t*(3-2*t);
+  }
+  function rock(x) {
+    return noise(x/40)*9 + noise(x/14)*5 + noise(x/5)*2.6 + noise(x/1.8)*1.25;
+  }
+  const col = (day,night) => isDark ? night : day;
+  function grad(y, bottom, colors) {
+    const p = g.createLinearGradient(0, y, 0, bottom);
+    colors.forEach((c,i) => p.addColorStop(i/(colors.length-1),c));
+    return p;
+  }
+  function path(points, color) {
+    g.beginPath();
+    for (const [x,y] of points) g.lineTo(x,y);
+    g.closePath();
+    g.fillStyle = color;
+    g.fill();
+  }
+  function ellipse(x,y,a,b, color) {
+    g.beginPath();
+    g.ellipse(x,y,a,b,0,0,Math.PI*2);
+    g.fillStyle = color;
+    g.fill();
+  }
+  function glow(x,y,a,b,colors) {
+    g.save();
+    g.translate(x,y);
+    g.scale(a,b);
+    const l = g.createRadialGradient(0,0,0,0,0,1);
+    colors.forEach((color,i) => l.addColorStop(i/(colors.length-1),color));
+    g.fillStyle=l;
+    g.fillRect(-1,-1,2,2);
+    g.restore();
+  }
+  const sun = 1324, skyY = 276;
+  g.fillStyle = grad(0,lake,col(
+    ['#8fbdeb','#b3d9f3','#dcedf8','#ffecd7','#fce3cf'],
+    ['#101d3c','#1c345c','#365881','#716f98','#e4a492']));
+  g.fillRect(0,0,W,H);
+  glow(1250,400,880,540,col(['#fff2d4c8','#ffe4cd63','#ffdaba00'],['#aaa7de4b','#729ae120','#9aa8f900']));
+  if (isDark) {
+    for(let i=0;i<540;i++) {
+      const x=rand()*W,y=rand()*495,r=.25+rand()**4*1.15;
+      g.globalAlpha=(.35+.6*rand())*(1-y/550);
+      ellipse(x,y,r*ratio,r,'#fffefa');
+      if (r>1.1) glow(x,y,5*ratio,5,['#ddf5ffad','#c3dcff00']);
+    }
+    g.globalAlpha=1;
+  }
+  seed=4555;
+  glow(sun,skyY,175*ratio,175,col(['#fffffce8','#fff3c199','#ffe1b344','#ffdaaf00'],['#e9faffeb','#c7e4ff38','#bddcff15','#acc7ff00']));
+  glow(sun,skyY,63*ratio,63,col(['#ffffff','#fffce5c8','#fff9cc00'],['#ebf7ff','#d7f1ff68','#def9ff00']));
+  ellipse(sun,skyY,34*ratio,34,col('#fffef3','#edf8ff'));
+  // Feathered, nearly horizontal cloud banks.
+  function cloud(x,y,length,depth,alpha) {
+    for(let k=0;k<8;k++) {
+      const line=[], q = rand()*90;
+      const offset = (rand()-.6)*depth*.52;
+      for(let i=0;i<=90;i++) {
+        const t=i/90, a=Math.sin(t*Math.PI);
+        line.push([x+length*t, y+offset - a*depth*(.6+.42*noise(t*8+q)+.16*noise(t*29+q)+.06*noise(t*75+q))-t*depth*.46]);
+      }
+      for(let i=45;i>=0;i--) {
+        const t=i/45;
+        line.push([x+length*t,y+offset+depth*(.08*noise(q+t*12)*Math.sin(Math.PI*t)-.46*t)]);
+      }
+      g.globalAlpha = alpha*(1-k/10);
+      path(line,col('#fffaf1','#a8c6ec'));
+    }
+    g.globalAlpha=1;
+  }
+  cloud(-90,203,455,22,col(.11,.031));
+  cloud(53,220,204,5,col(.13,.035));
+  cloud(425,150,590,8,col(.055,.019));
+  cloud(1008,262,264,8,col(.082,.025));
+  cloud(1278,322,424,19,col(.14,.042));
+  cloud(1430,272,257,12,col(.105,.038));
+  // Ridge profiles with multiple scales of erosion, then glacial facets.
+  function ridge(anchors, colors, scale, snow) {
+    const crest=[], offset=rand()*900;
+    for(let i=1;i<anchors.length;i++) {
+      const [a,b]=anchors[i-1], [c,d]=anchors[i];
+      for(let x=a;x<c;x++) crest.push(b+(d-b)*(x-a)/(c-a)+rock(x+offset)*scale);
+    }
+    crest.push(anchors.at(-1)[1]);
+    const line=crest.map((v,i)=>[i,v]);
+    path([...line,[W,lake+1],[0,lake+1]],grad(Math.min(...crest),lake,colors));
+    if(!snow) return crest;
+    g.save();
+    g.clip();
+    for (let i=1;i<anchors.length;i++) {
+      const [a,b]=anchors[i-1],[c,d]=anchors[i];
+      const lit = d>b, run=lit ? 1 : -1;
+      const steep = Math.min(1,Math.abs(d-b)/(c-a));
+      const mid = (a+c)/2;
+      const cap = Math.max(0,500-Math.min(b,d));
+      if (!cap) continue;
+      const strength=cap*(.4+.55*steep);
+      const shade=lit ? snow[0] : snow[1];
+      const edge = [];
+      for(let x=a;x<=c;x++) edge.push([x,crest[x]]);
+      const foot = [];
+      for(let x=c;x>=a;x-=2) {
+        const dry = Math.min(1,(500-crest[x])/130);
+        const depth = Math.max(0,dry*(.42+noise(x/22)*.28+noise(x/6)*.12));
+        foot.push([x-run*strength*depth*.5,crest[x]+strength*depth]);
+      }
+      g.globalAlpha = .48+.45*steep;
+      path([...edge,...foot],shade);
+      for(let x=a;x<c;) {
+        const width=1+rand()**1.4*13, y=crest[x], l=(.28+rand()*.96)*strength;
+        const dx=(x-mid)*.27-run*l*(.3+.28*rand());
+        g.globalAlpha=(.08+rand()*.45)*Math.min(1,cap/80);
+        path([[x,y+1],[x+width,crest[Math.min(W,Math.floor(x+width))]+1],
+          [x+dx*.52+width*.33,y+l*.41],[x+dx,y+l],
+          [x+dx*.47-width*.34,y+l*.54]],rand()<.38?colors[0]:shade);
+        x+=Math.ceil(width*.75);
+      }
+    }
+    g.globalAlpha=1;
+    g.fillStyle=grad(382,lake,col(['#b9d6f000','#bedbf5aa','#ffe7dbd8'],['#5977a500','#415685ab','#8f84abd3']));
+    g.fillRect(0,350,W,350);
+    g.restore();
+    return crest;
+  }
+  ridge([[0,355],[46,379],[151,456],[357,370],[590,407],[785,318],[875,417],[1004,375],[1250,477],[1425,380],[1492,412],[1600,350]],
+    col(['#b7cbe5','#f8e6da'],['#506891','#9184a7']),1.1);
+  ridge([[0,421],[50,383],[82,398],[126,353],[145,355],[187,300],[212,335],[225,340],[250,377],[281,362],[321,414],[381,448],[452,412],[576,488],[790,423],[955,484],[1080,400],[1195,480],[1312,444],[1358,462],[1423,408],[1460,413],[1516,356],[1550,391],[1571,387],[1600,413]],
+    col(['#7496c3','#9cbbd9','#cee0ea'],['#2b4777','#365483','#8888ab']),.89,
+    col(['#fff8ea','#b4cce6'],['#9ebde6','#51719f']));
+  cloud(-160,498,510,21,col(.13,.038));
+  cloud(185,457,354,9,col(.095,.03));
+  cloud(1150,486,572,25,col(.13,.044));
+  ridge([[0,460],[80,479],[178,536],[306,474],[350,491],[546,549],[738,480],[886,522],[1077,509],[1210,554],[1316,512],[1396,528],[1528,459],[1600,442]],
+    col(['#749cc2','#aac8de','#f3ded6'],['#345680','#546b95','#9a89a3']),.72);
+  ridge([[0,495],[109,530],[230,563],[273,555],[400,593],[635,552],[947,609],[1120,567],[1278,585],[1412,540],[1487,549],[1600,490]],
+    col(['#507eaa','#7daac6','#c2d8df'],['#243d68','#38517c','#6a76a1']),.54);
+  function pine(x,y,size,color) {
+    const breadth=(.12+rand()*.085)*ratio, tilt=(rand()-.5)*.085*size*ratio;
+    const points=[[x+tilt,y-size]];
+    for(const side of [1,-1]) {
+      const sidePoints=[];
+      const n=Math.min(28,Math.ceil(size*.16)+3);
+      for(let j=1;j<=n;j++) {
+        const t=j/n, b=size*breadth*(.12+t*.88), mid=x+tilt*(1-t);
+        const yy=y-size*(1-.9*t);
+        sidePoints.push([mid+side*b*(.45+rand()*.7),yy],[mid+side*b*.32,yy-b*.12]);
+      }
+      sidePoints.push([x+side*size*.014*ratio,y]);
+      points.push(...(side<0?sidePoints.reverse():sidePoints));
+    }
+    path(points,color);
+  }
+  const bank=ridge([[0,512],[64,537],[147,586],[221,595],[314,636],[412,641],[498,656],[615,650],[825,659],[1010,640],[1110,642],[1261,611],[1367,593],[1420,568],[1549,521],[1600,506]],
+    col(['#375f86','#5487a6','#95bccb'],['#162b50','#203c64','#426085']),.28);
+  for(let x=0;x<W;x+=1.7) {
+    const y=bank[Math.floor(x)];
+    pine(x,y+2,(3+rand()*9)*Math.min(1,(lake-y)/65),col('#46749891','#192f55ac'));
+  }
+  // Reflections under the mountain haze. The drawing is static.
+  g.fillStyle=grad(lake,H,col(['#b9dce1','#83bace','#518faf','#326589','#194366'],['#6587ac','#335880','#1f4067','#142f51','#0a1832']));
+  g.fillRect(0,lake,W,H-lake);
+  g.save();
+  g.globalAlpha=.26;
+  g.translate(0,lake*1.76);
+  g.scale(1,-.76);
+  g.drawImage(canvas,0,0,canvas.width,lake*sy,0,0,W,lake);
+  g.restore();
+  glow(sun,lake,330,275,col(['#fff8dbd6','#ffeba66b','#ffc98800'],['#d0e9ffb3','#aaccfa38','#99d0ff00']));
+  for(let i=0;i<2550;i++) {
+    const t=rand()**1.4, x=rand()*W, y=lake+t*(H-lake);
+    const length = (3+rand()**2*63)*(.35+t);
+    g.globalAlpha=.035+rand()*.21;
+    ellipse(x,y,length,.23+rand()*.9*(t+.26),rand()<.65?'#ddf5ff':'#173960');
+  }
+  for(let i=0;i<560;i++) {
+    const t=rand()**1.6, x=sun+(rand()+rand()-1)*(56+172*t);
+    const y=lake+t*301;
+    g.globalAlpha=(.2+rand()*.8)*(1-t)**1.4;
+    ellipse(x,y,1+rand()**2*26,.25+rand()*1.15,col('#fff5cb','#d5edff'));
+  }
+  g.globalAlpha=1;
+  function cape(a,b,y,height,tree,base,crown) {
+    const profile=[], trunks=[];
+    for(let x=a;x<=b;x++) {
+      const t=(x-a)/(b-a), f=Math.pow(Math.max(0,Math.sin(t*Math.PI)),.72);
+      const edge=y-height*f*(.76+.15*noise(x/48)+.12*noise(x/21)) + f*noise(x/3)*1.5;
+      profile.push([x,edge]);
+      if(x%Math.max(2,Math.round(tree/13))===0) {
+        trunks.push([x,edge+2,tree*(.21+rand()**2*.9)*f,crown]);
+      }
+    }
+    g.save();
+    g.translate(0,y*1.63);
+    g.scale(1,-.63);
+    g.globalAlpha=.28;
+    path(profile,base);
+    for(const p of trunks) pine(...p);
+    g.restore();
+    path(profile,base);
+    for(const p of trunks) pine(...p);
+    for(let i=0;i<(b-a)*.33;i++) {
+      const x=a+rand()*(b-a);
+      g.globalAlpha=.08+rand()*.4;
+      ellipse(x,y+rand()**2*tree*.67,rand()*26,.38+rand()*.54,rand()<.72?base:'#dacfb4');
+    }
+    g.globalAlpha=1;
+  }
+  cape(-440,543,693,109,29,col('#51809e','#1a355a'),col('#416d8f','#192f53'));
+  cape(1066,1900,681,74,21,col('#547f9d','#1e3c62'),col('#4a7595','#1b385c'));
+  cape(1267,1956,724,104,49,col('#2d5878','#112546'),col('#254d6b','#102343'));
+  cape(-355,312,771,90,88,col('#214b6a','#0e213e'),col('#1d425e','#0c1e38'));
+  cape(1010,1160,759,11,22,col('#497491','#18385d'),col('#315b78','#192f51'));
+  cape(1080,1192,761,8,12,col('#497491','#18385d'),col('#315b78','#192f51'));
+  cape(1380,1885,863,124,119,col('#183d58','#0c1c34'),col('#143650','#0b192f'));
+  cape(-460,183,910,153,160,col('#11354f','#081529'),col('#12344e','#071426'));
+  // A handful of birds, high enough to read against the sky.
+  for(const [x,y,r] of [[256,232,9],[278,218,6],[302,214,5],[287,242,4],[321,226,4]]) {
+    g.save();
+    g.translate(x,y);
+    g.rotate((rand()-.5)*.75);
+    g.scale(r*ratio,r);
+    g.beginPath();
+    g.moveTo(-1,-.35);
+    g.quadraticCurveTo(-.35,-.4,0,.06);
+    g.quadraticCurveTo(.47,-.5,1,-.37);
+    g.quadraticCurveTo(.47,-.38,0,.28);
+    g.quadraticCurveTo(-.39,-.23,-1,-.35);
+    g.fillStyle=col('#364e6fbf','#0d1c39bd');
+    g.fill();
+    g.restore();
+  }
+}
+function wallpaper() { paintLandscape($('wallpaper'), false); }
+let resizing;
+window.addEventListener('resize', () => {
+  if (current === 'setup') updateFolder();
+  clearTimeout(resizing);
+  resizing = setTimeout(wallpaper, 100);
+});
+wallpaper();
+const scene = location.hash.slice(1);
+show(Object.hasOwn(titles, scene) ? scene : 'setup');
+</script>
+</body>
+</html>

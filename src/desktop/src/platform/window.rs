@@ -146,7 +146,7 @@ fn work_area(ui: &App) -> RECT {
     monitor_area(monitor)
 }
 
-fn monitor_area(monitor: HMONITOR) -> RECT {
+pub(super) fn monitor_area(monitor: HMONITOR) -> RECT {
     unsafe {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,

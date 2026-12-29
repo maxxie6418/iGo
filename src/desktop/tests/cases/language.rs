@@ -1,5 +1,61 @@
 use super::*;
 
+pub(super) fn verify_prompts(ui: &App) {
+    let option = |id: &str| ui.invoke_action("option".into(), id.into());
+    let save = || ui.invoke_action("save-prompt".into(), "".into());
+    let value = |id: &str| {
+        ui.get_options()
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap()
+            .value
+    };
+    let history = ui.global::<Chat>().get_messages();
+    assert_eq!(ui.get_category(), 4);
+    assert_eq!(value("translation-prompt"), "默认");
+    assert_eq!(value("chat-prompt"), "默认");
+    option("translation-prompt");
+    assert_eq!(ui.get_prompt_text(), storage::Tools::default_prompt(false));
+    ui.set_prompt_text("".into());
+    compose(ui, "不要保存这一行", true);
+    assert_eq!(ui.get_prompt_text(), "不要保存这一行");
+    assert!(ui.get_query().is_empty());
+    press(ui, Key::Escape);
+    assert!(ui.get_connection().is_empty());
+    option("translation-prompt");
+    assert_eq!(ui.get_prompt_text(), storage::Tools::default_prompt(false));
+    ui.set_prompt_text("翻".repeat(2001).into());
+    save();
+    assert!(!ui.get_config_error().is_empty());
+    assert_eq!(ui.get_connection(), "translation-prompt");
+    ui.set_prompt_text("".into());
+    compose(ui, "保留术语", true);
+    assert!(ui.get_config_error().is_empty());
+    press(ui, Key::Return);
+    compose(ui, "按原文分段", true);
+    assert_eq!(ui.get_prompt_text(), "保留术语\n按原文分段");
+    for _ in 0..3 {
+        press(ui, Key::Tab);
+    }
+    press(ui, Key::Return);
+    assert!(ui.get_connection().is_empty());
+    assert_eq!(value("translation-prompt"), "自定义");
+    assert_eq!(value("chat-prompt"), "默认");
+    option("chat-prompt");
+    assert_eq!(ui.get_prompt_text(), storage::Tools::default_prompt(true));
+    ui.set_prompt_text("先给结论".into());
+    save();
+    option("translation-prompt");
+    assert_eq!(ui.get_prompt_text(), "保留术语\n按原文分段");
+    press(ui, Key::Tab);
+    press(ui, Key::Return);
+    assert_eq!(ui.get_prompt_text(), storage::Tools::default_prompt(false));
+    save();
+    assert_eq!(value("translation-prompt"), "默认");
+    assert_eq!(value("chat-prompt"), "自定义");
+    assert_eq!(ui.global::<Chat>().get_messages(), history);
+}
+
 pub(super) fn verify(ui: &App, ctl: &presentation::Controller) {
     let t = ui.global::<Translation>();
     let chat = ui.global::<Chat>();

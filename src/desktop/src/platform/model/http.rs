@@ -171,10 +171,10 @@ unsafe extern "system" fn notify(
 }
 
 #[cfg(windows)]
-fn wait(rx: &Receiver<Result<usize>>, cancel: &AtomicBool, start: Instant) -> Result<usize> {
+fn wait(rx: &Receiver<Result<usize>>, cancel: &AtomicBool, deadline: Instant) -> Result<usize> {
     loop {
         active(cancel)?;
-        if start.elapsed() > Duration::from_secs(180) {
+        if Instant::now() >= deadline {
             return Err(TIMEOUT);
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
@@ -254,8 +254,44 @@ fn unsigned_endpoint(url: &str) -> Result<Endpoint> {
 
 fn unsigned(url: &str, mime: &str, body: Vec<u8>, cancel: &AtomicBool) -> Result<Vec<u8>> {
     let addr = unsigned_endpoint(url)?;
+    collect(
+        &addr,
+        Request::Post {
+            mime,
+            key: "",
+            body,
+        },
+        cancel,
+    )
+}
+
+// The update check accepts no user URL, credentials, query or payload.
+pub(in crate::platform) fn release_feed() -> Result<Vec<u8>> {
+    let addr = Endpoint::parse("https://github.com/maxxie6418/iGo/releases.atom")?;
+    collect(&addr, Request::ReleaseFeed, &AtomicBool::new(false))
+}
+
+enum Request<'a> {
+    Post {
+        mime: &'a str,
+        key: &'a str,
+        body: Vec<u8>,
+    },
+    ReleaseFeed,
+}
+
+impl Request<'_> {
+    fn parts(self, addr: &Endpoint) -> (String, Option<Vec<u8>>, u64) {
+        match self {
+            Self::Post { mime, key, body } => (headers(addr, mime, key), Some(body), 180),
+            Self::ReleaseFeed => ("Accept: application/atom+xml\r\n".into(), None, 15),
+        }
+    }
+}
+
+fn collect(addr: &Endpoint, request: Request<'_>, cancel: &AtomicBool) -> Result<Vec<u8>> {
     let mut data = Vec::new();
-    request_bytes(&addr, mime, "", body, cancel, |bytes| {
+    request_bytes(addr, request, cancel, |bytes| {
         data.extend_from_slice(bytes);
         Ok(false)
     })?;
@@ -270,7 +306,16 @@ pub(super) fn post(
     consume: impl FnMut(&[u8]) -> Result<bool>,
 ) -> Result<()> {
     let body = serde_json::to_vec(&body).map_err(|_| FAILED)?;
-    request_bytes(addr, "application/json", key, body, cancel, consume)
+    request_bytes(
+        addr,
+        Request::Post {
+            mime: "application/json",
+            key,
+            body,
+        },
+        cancel,
+        consume,
+    )
 }
 
 fn headers(addr: &Endpoint, mime: &str, key: &str) -> String {
@@ -299,14 +344,19 @@ fn headers(addr: &Endpoint, mime: &str, key: &str) -> String {
 #[cfg(windows)]
 fn request_bytes(
     addr: &Endpoint,
-    mime: &str,
-    key: &str,
-    body: Vec<u8>,
+    request: Request<'_>,
     cancel: &AtomicBool,
     mut consume: impl FnMut(&[u8]) -> Result<bool>,
 ) -> Result<()> {
     active(cancel)?;
-    let start = Instant::now();
+    let (headers, body, timeout) = request.parts(addr);
+    let deadline = Instant::now() + Duration::from_secs(timeout);
+    let verb = if body.is_some() {
+        windows_sys::w!("POST")
+    } else {
+        windows_sys::w!("GET")
+    };
+    let body = body.unwrap_or_default();
     if body.len() > MAX_BYTES {
         return Err("输入过长，请缩短内容或新建对话");
     }
@@ -339,7 +389,7 @@ fn request_bytes(
     let request = Handle::new(unsafe {
         WinHttpOpenRequest(
             connection.0,
-            windows_sys::w!("POST"),
+            verb,
             wide(&addr.path).as_ptr(),
             null(),
             null(),
@@ -368,7 +418,6 @@ fn request_bytes(
         return Err(CONNECTION);
     }
 
-    let headers = headers(addr, mime, key);
     let (tx, rx) = mpsc::channel();
     let pending = Box::new(Pending {
         tx,
@@ -393,15 +442,19 @@ fn request_bytes(
             request.0,
             buffers.headers.as_ptr(),
             u32::MAX,
-            buffers.body.as_ptr().cast(),
+            if len == 0 {
+                null()
+            } else {
+                buffers.body.as_ptr().cast()
+            },
             len,
             len,
             context as usize,
         )
     })?;
-    wait(&rx, cancel, start)?;
+    wait(&rx, cancel, deadline)?;
     checked(unsafe { WinHttpReceiveResponse(request.0, null_mut()) })?;
-    wait(&rx, cancel, start)?;
+    wait(&rx, cancel, deadline)?;
     request.check_status()?;
 
     let mut total = 0;
@@ -410,7 +463,7 @@ fn request_bytes(
         // A blind 8 KiB read can wait for the entire model response. Request
         // just the available bytes so even a single event reaches the window.
         checked(unsafe { WinHttpQueryDataAvailable(request.0, null_mut()) })?;
-        let available = wait(&rx, cancel, start)?.min(CHUNK);
+        let available = wait(&rx, cancel, deadline)?.min(CHUNK);
         if available == 0 {
             break;
         }
@@ -424,7 +477,7 @@ fn request_bytes(
                 null_mut(),
             )
         })?;
-        let n = wait(&rx, cancel, start)?;
+        let n = wait(&rx, cancel, deadline)?;
         if n == 0 {
             break;
         }

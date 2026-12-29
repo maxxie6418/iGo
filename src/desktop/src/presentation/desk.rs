@@ -225,12 +225,8 @@ impl State {
         if !ui.get_detached() {
             return;
         }
-        if self.note.editor.snapshot().is_err() {
-            if let Some(v) = &self.note.desk {
-                v.set_status("请完成输入后重试".into());
-            }
-            return;
-        }
+        #[cfg(windows)]
+        self.note.editor.finish_input();
         self.save_note(ui);
         if self.note.dirty {
             return;
@@ -273,6 +269,8 @@ impl State {
         match name {
             "note-detach" if ui.get_detached() => self.close_desk(ui, true),
             "note-detach" | "desk-restore" => {
+                #[cfg(windows)]
+                self.note.editor.finish_input();
                 if let Err(e) = self.create_desk(ui, name == "desk-restore") {
                     self.toast(ui, &e);
                 }
@@ -298,11 +296,6 @@ impl State {
                 self.persist_interaction();
                 self.focus_desk(ui);
             }
-            "desk-tools" => {
-                let view = self.note.desk.as_ref().unwrap();
-                view.set_tools(!view.get_tools());
-                self.focus_desk(ui);
-            }
             #[cfg(windows)]
             "desk-layout" if self.v2.desk.edge != 0 => {
                 if let Some(desk) = &self.note.desk
@@ -316,6 +309,17 @@ impl State {
             _ => {
                 if let Some(op) = name.strip_prefix("desk-format-") {
                     self.note_format(ui, op);
+                } else if let Some(message) = name.strip_prefix("desk-error-")
+                    && let Some(view) = &self.note.desk
+                {
+                    view.set_status(message.into());
+                    let weak = view.as_weak();
+                    let app = ui.as_weak();
+                    slint::Timer::single_shot(std::time::Duration::from_millis(2300), move || {
+                        if let (Some(view), Some(ui)) = (weak.upgrade(), app.upgrade()) {
+                            view.set_status(ui.get_note_status());
+                        }
+                    });
                 }
             }
         }

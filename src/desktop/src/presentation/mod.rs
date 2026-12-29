@@ -69,6 +69,7 @@ struct State {
     // A drag is local to the current appearance, even across DPI changes.
     placement: Option<((f32, f32), window::DisplayAnchor)>,
     quick_restore: bool,
+    update: options::UpdateCheck,
     writes: persistence::Writes,
     category: i32,
     detail: Option<settings_detail::Draft>,
@@ -184,6 +185,7 @@ pub fn install(
         add_origin: None,
         placement: None,
         quick_restore: quick_restore.unwrap_or(false),
+        update: Default::default(),
         writes: Default::default(),
         category: 0,
         detail: None,
@@ -467,6 +469,12 @@ impl State {
                 } => self.completed(ui, entry, locate, result),
                 Event::Files(update) => self.show_files(ui, update),
                 Event::Language(update) => self.language_update(ui, update),
+                Event::Release(result) => {
+                    self.update = options::UpdateCheck::Done(result);
+                    if self.page == Page::Settings {
+                        self.settings_rows(ui);
+                    }
+                }
                 Event::OpenFolder(id, result) => {
                     let retry =
                         result.is_err() && self.auto_hide && self.folders.path(&id).is_some();

@@ -34,6 +34,10 @@ impl Drop for Pane {
 pub struct Editor(Option<Pane>);
 
 impl Editor {
+    pub fn is_composing(&self) -> bool {
+        self.0.as_ref().is_some_and(|pane| pane.text.composing())
+    }
+
     pub fn show(
         &mut self,
         ui: &App,
@@ -73,6 +77,7 @@ impl Editor {
         }
         let pane = self.0.as_mut().unwrap();
         if pane.scroll.window().as_deref() != Some(&*win) {
+            pane.text.close_slash();
             parent.addSubview(&pane.scroll);
         }
         if pane.scroll.frame() != rect {
@@ -104,14 +109,15 @@ impl Editor {
         Ok(())
     }
 
-    pub fn hide(&mut self, ui: &App) {
+    pub fn hide(&mut self, _ui: &App) {
         let Some(pane) = &self.0 else { return };
         if pane.scroll.isHidden() {
             return;
         }
+        pane.text.close_slash();
         pane.text.cancel_marked();
         if pane.text.is_focused()
-            && let Some(win) = window::window(ui)
+            && let Some(win) = pane.scroll.window()
             && let Some(parent) = win.contentView()
         {
             win.makeFirstResponder(Some(&parent));
@@ -136,6 +142,7 @@ impl Editor {
         if pane.text.composing() {
             return Err("请先完成输入法组字".into());
         }
+        pane.text.close_slash();
         if let Some(win) = pane.scroll.window()
             && !pane.text.is_focused()
         {
@@ -244,6 +251,10 @@ impl Editor {
     #[allow(dead_code)]
     pub fn test_capture(&self, check_clock: bool) {
         let pane = self.0.as_ref().unwrap();
+        if check_clock {
+            // The native desktop fixture runs on AppKit's main thread.
+            lines::check_editing();
+        }
         let dir = std::env::var_os("IGO_MAC_SNAPSHOTS");
         if check_clock || dir.is_some() {
             use objc2_app_kit::NSBitmapImageFileType;

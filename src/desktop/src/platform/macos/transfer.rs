@@ -1,6 +1,6 @@
 //! An easy handle lives on the existing request worker. No shell, credential
 //! arguments, cookie store or redirect. Shared endpoint parsing runs first.
-use super::{CONNECTION, Endpoint, MAX_BYTES, Result, TIMEOUT, active, headers, status};
+use super::{CONNECTION, Endpoint, MAX_BYTES, Request, Result, TIMEOUT, active, status};
 use curl::easy::{Easy, List};
 use std::{cell::Cell, sync::atomic::AtomicBool, time::Duration};
 
@@ -18,14 +18,13 @@ fn network(e: curl::Error) -> &'static str {
 
 pub(super) fn request_bytes(
     addr: &Endpoint,
-    mime: &str,
-    key: &str,
-    body: Vec<u8>,
+    request: Request<'_>,
     cancel: &AtomicBool,
     mut consume: impl FnMut(&[u8]) -> Result<bool>,
 ) -> Result<()> {
     active(cancel)?;
-    if body.len() > MAX_BYTES {
+    let (headers, body, timeout) = request.parts(addr);
+    if body.as_ref().is_some_and(|data| data.len() > MAX_BYTES) {
         return Err("输入过长，请缩短内容或新建对话");
     }
     let scheme = if addr.secure { "https" } else { "http" };
@@ -45,16 +44,20 @@ pub(super) fn request_bytes(
     client
         .connect_timeout(Duration::from_secs(8))
         .map_err(network)?;
-    client.timeout(Duration::from_secs(180)).map_err(network)?;
+    client
+        .timeout(Duration::from_secs(timeout))
+        .map_err(network)?;
     client.low_speed_limit(1).map_err(network)?;
     client
         .low_speed_time(Duration::from_secs(45))
         .map_err(network)?;
     client.progress(true).map_err(network)?;
     client.useragent("iGo").map_err(network)?;
-    client.post_fields_copy(&body).map_err(network)?;
+    if let Some(data) = body {
+        client.post_fields_copy(&data).map_err(network)?;
+    }
     let mut list = List::new();
-    for header in headers(addr, mime, key).lines().chain(["Expect:"]) {
+    for header in headers.lines().chain(["Expect:"]) {
         list.append(header).map_err(network)?;
     }
     client.http_headers(list).map_err(network)?;

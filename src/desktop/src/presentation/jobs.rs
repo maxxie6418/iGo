@@ -14,6 +14,7 @@ use std::{
 
 pub(super) enum Event {
     Initial(Catalog),
+    Release(crate::platform::update::Outcome),
     Language(super::language::Update),
     Files(crate::files::Update),
     FileAction(Result<(), String>),
@@ -163,6 +164,10 @@ impl Jobs {
     pub fn language(&self) -> impl Fn(super::language::Update) + Send + 'static {
         let notify = self.notify.clone();
         move |update| notify.send(Event::Language(update))
+    }
+    pub fn check_update(&self) {
+        let notify = self.notify.clone();
+        thread::spawn(move || notify.send(Event::Release(crate::platform::update::check())));
     }
     pub fn save(&mut self, revision: u64, change: Change) {
         if self.save.is_none() {

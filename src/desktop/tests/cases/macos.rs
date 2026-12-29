@@ -234,7 +234,9 @@ pub(super) fn verify(
                 6 if launch => ui.invoke_command("show".into()),
                 6 => assert!(ui.get_home()),
                 7 => {
-                    assert!(ui.get_home() && ui.get_query().is_empty());
+                    assert!(ui.get_home() && ui.get_collapsed());
+                    press(&ui, Key::Tab);
+                    assert!(ui.get_home() && !ui.get_collapsed());
                     press(&ui, Key::Tab);
                     compose(&ui, "report", true);
                 }
@@ -401,12 +403,12 @@ pub(super) fn verify(
                     assert_eq!(ui.get_tool_focus(), 4);
                     press(&ui, Key::Return);
                     assert_eq!(ui.get_tool_focus(), -1);
-                    click_at(&ui, 57., 76.);
+                    ui.invoke_action("format".into(), "bold".into());
                     controller.insert_note(&ui, "周末计划");
                     assert_eq!(ui.get_note_count(), 4);
-                    click_at(&ui, 57., 76.);
+                    ui.invoke_action("format".into(), "bold".into());
                     controller.insert_note(&ui, "\n去图书馆");
-                    click_at(&ui, 187., 76.);
+                    ui.invoke_action("format".into(), "task".into());
                     controller.insert_note(&ui, "借书");
                     assert_eq!(ui.get_note_count(), 10);
                     assert_ne!(ui.get_note_active() & 32, 0);
@@ -502,7 +504,7 @@ pub(super) fn verify(
                     click_at(&ui, 577., 30.);
                     assert!(ui.get_query().is_empty());
                     assert_eq!(ui.get_note_count(), 12);
-                    ui.invoke_action("format".into(), "reminder".into());
+                    click_at(&ui, 60., 76.);
                 }
                 36 => {
                     ui.invoke_command("alarm:1:5".into());

@@ -1,7 +1,7 @@
 //! Memory-only conversation. A partial or failed answer stays visible but
 //! is never sent with subsequent turns. The server has no application tools.
 use super::{Page, State, Update, model, strings};
-use crate::{App, Chat};
+use crate::{App, Chat, storage::Tools};
 use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::thread;
 
@@ -62,8 +62,10 @@ impl Conversation {
         }
         visible
     }
-    fn history(&self) -> Vec<(&'static str, String)> {
-        let mut messages = vec![];
+    fn request_messages(&self, tools: &Tools) -> Vec<(&'static str, String)> {
+        // Read the current instruction on every send and retry. It never
+        // occupies a turn or appears in the transcript or copied answer.
+        let mut messages = vec![("system", tools.prompt(true).to_owned())];
         let start = self.turns.len().saturating_sub(7);
         for (i, t) in self.turns.iter().enumerate().skip(start) {
             if t.done || i + 1 == self.turns.len() {
@@ -182,7 +184,7 @@ impl State {
                 }
                 chat.generating = true;
                 chat.error.clear();
-                let messages = chat.history();
+                let messages = chat.request_messages(tools);
                 chat.render(ui);
                 if !retry {
                     self.replace_input(ui, "");
@@ -303,6 +305,32 @@ mod tests {
     }
 
     #[test]
+    fn chat_uses_current_prompt_once_even_on_retry_without_changing_rows() {
+        let mut c = Conversation::default();
+        c.turns.push(Turn {
+            question: "问题".into(),
+            answer: "未完成".into(),
+            done: false,
+        });
+        let mut tools = Tools::default();
+        tools.set_prompt(false, "用口语翻译").unwrap();
+        for instruction in [Tools::default_prompt(true), "只回答重点。"] {
+            tools.set_prompt(true, instruction).unwrap();
+            assert_eq!(
+                c.request_messages(&tools),
+                [
+                    ("system", instruction.to_owned()),
+                    ("user", "问题".to_owned())
+                ]
+            );
+            let rows = c.rows(ModelRc::default());
+            assert_eq!(rows.row_count(), 2);
+            assert_eq!(rows.row_data(0).unwrap(), "问题");
+            assert_eq!(rows.row_data(1).unwrap(), "未完成");
+        }
+    }
+
+    #[test]
     fn partial_turns_stay_private_and_context_is_bounded() {
         let mut c = Conversation::default();
         for i in 0..11 {
@@ -312,8 +340,10 @@ mod tests {
                 done: i != 8 && i != 10,
             });
         }
-        let messages = c.history();
-        assert_eq!(messages.len(), 11);
+        let messages = c.request_messages(&Tools::default());
+        assert_eq!(messages.len(), 12);
+        assert_eq!(messages[0].0, "system");
+        assert_eq!(messages[1], ("user", "4".to_owned()));
         assert_eq!(messages.last().unwrap().1, "10");
         assert!(!messages.iter().any(|(_, text)| text == "8"));
     }

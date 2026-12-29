@@ -16,7 +16,7 @@ $base = [IO.Path]::GetFullPath("$PSScriptRoot/../../.tmp")
 if ([IO.File]::GetAttributes($base) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked workspace refused' }
 $run = Join-Path $base ('language-' + [guid]::NewGuid().ToString('N'))
 [void](New-Item -Path $run -ItemType Directory)
-# Deliberately leave out the optional pack. Verify-Dictionary tests real data.
+# Simulate a missing pack even when the build ships one. Verify-Dictionary tests real data.
 $trial = Join-Path $run 'iGo.exe'
 Copy-Item -LiteralPath $binary -Destination $trial
 $profiles = Join-Path $run 'profile'
@@ -28,6 +28,8 @@ Write-Host "Isolated language verification: $run"
 $app = $null
 $anchor = $null
 $server = [LanguageProbe]::new()
+$translationPrompt = "按技术文档的语气翻译。`n保留变量名。"
+$chatPrompt = "请简明地回答追问。`n必要时举例。"
 
 function Get-LanguagePanel([string]$Stage) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -105,14 +107,19 @@ function Invoke-ProbeTranslation([string]$Stage) {
 function Send-ModelFixture([string]$Step,[string]$Reply) {
     $data = $server.Request('/v1/chat/completions') | ConvertFrom-Json
     if ($data.model -cne 'igo-test' -or !$data.stream) { throw 'Model or stream mismatch' }
-    $nonSystem = @($data.messages | Where-Object role -ne 'system')
+    if ($data.messages.Count -lt 2 -or $data.messages[0].role -cne 'system') {
+        throw "Missing initial system message in $Step"
+    }
+    $system = $data.messages[0].content
     if ($Step -eq 'detail') {
-        if ($data.messages.Count -ne 2 -or $data.messages[0].role -ne 'system' -or
-            !$data.messages[0].content.Contains('【译文说明】') -or
-            $nonSystem.Count -ne 1 -or $nonSystem[0].role -ne 'user' -or $nonSystem[0].content -ine 'v') {
+        if ($data.messages.Count -ne 2 -or !$system.Contains($translationPrompt) -or
+            $system.Contains($chatPrompt) -or !$system.Contains('翻译为简体中文') -or
+            !$system.Contains('【译文说明】') -or $data.messages[1].role -cne 'user' -or
+            $data.messages[1].content -ine 'v') {
             throw 'Detailed translation received unexpected context'
         }
     } else {
+        if ($system -cne $chatPrompt) { throw "Unexpected chat instructions in $Step" }
         $expected = @(switch ($Step) {
             'chat' { 'v' }
             'interrupted' { 'v'; $firstAnswer; 'v' }
@@ -122,10 +129,11 @@ function Send-ModelFixture([string]$Step,[string]$Reply) {
             'long' { 'v'; $firstAnswer; 'v'; $secondAnswer; 'vv'; $thirdAnswer; 'v'; $recovered; 'v' }
             default { throw 'Unknown model fixture' }
         })
-        if ($data.messages.Count -ne $expected.Count) { throw 'Unexpected number of messages' }
+        if ($data.messages.Count -ne ($expected.Count + 1)) { throw 'Unexpected number of messages' }
         for ($i=0; $i -lt $expected.Count; $i++) {
             $role = if ($i % 2) { 'assistant' } else { 'user' }
-            if ($data.messages[$i].role -cne $role -or $data.messages[$i].content -ine $expected[$i]) {
+            $message = $data.messages[$i + 1]
+            if ($message.role -cne $role -or $message.content -ine $expected[$i]) {
                 throw "Wrong context or draft in $Step at $i"
             }
         }
@@ -147,6 +155,8 @@ function Send-ModelFixture([string]$Step,[string]$Reply) {
 
 try {
     $tools = @{media=$false;model='igo-test';endpoint=$server.Origin + '/v1';cloud=$true;cloud_service='Libre';cloud_endpoint=$server.Origin + '/translate';preferred=$null;last='Local'}
+    $tools.translation_prompt = $translationPrompt
+    $tools.chat_prompt = $chatPrompt
     $files = @{enabled=$false;standard=@($false,$false,$false)}
     $json = @{version=1;data=@{tools=$tools;files=$files;icons=$false;hide_on_blur=$false}} | ConvertTo-Json -Depth 6 -Compress
     [IO.File]::WriteAllText($settings,$json)
@@ -160,6 +170,7 @@ try {
     Start-Sleep -Milliseconds 700
     $anchor = Get-LanguagePanel 'home'
     Send-LanguageKey 'home' 9
+    Send-LanguageKey 'apps' 9
     Send-LanguageKey 'local-empty' 0x56
     $p = Get-LanguagePanel 'missing'
     Save-LanguagePanel '01-missing' 'local'
@@ -265,7 +276,11 @@ try {
     $server.Idle()
     $saved = [IO.File]::ReadAllText($settings)
     if ($saved.Contains('断流片段') -or $saved.Contains('回环测试')) { throw 'User content saved in preferences' }
-    Write-Host "Verified missing-pack switch, explicit cloud and AI requests, settings cancellation, retry with and without output, long stream reading, draft, stop and shutdown ($($exitTimer.ElapsedMilliseconds) ms)."
+    $persisted = ($saved | ConvertFrom-Json).data.tools
+    if ($persisted.translation_prompt -cne $translationPrompt -or $persisted.chat_prompt -cne $chatPrompt) {
+        throw 'Custom prompts were lost or mixed while updating preferences'
+    }
+    Write-Host "Verified missing-pack switch, cloud translation, independent AI translation and chat prompts, settings cancellation, retry with and without output, long stream reading, draft, stop and shutdown ($($exitTimer.ElapsedMilliseconds) ms)."
 } finally {
     $server.Dispose()
     if ($app) {

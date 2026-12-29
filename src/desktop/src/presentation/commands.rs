@@ -114,6 +114,17 @@ impl State {
         // can be consumed by its old mode before the item menu sees it.
         ui.set_tool_focus(-1);
         self.auto_hide = false;
+        if matches!(
+            ui.get_connection().as_str(),
+            "translation-prompt" | "chat-prompt"
+        ) {
+            match action {
+                "save-prompt" => self.save_prompt(ui),
+                "edit-prompt" => ui.set_config_error("".into()),
+                _ => (),
+            }
+            return;
+        }
         if !ui.get_binding_title().is_empty() {
             if action == "binding" {
                 self.binding_action(ui, id)
@@ -264,11 +275,15 @@ impl State {
             self.desk_command(ui, name);
             return;
         }
-        if ui.get_detached() && matches!(name, "note-changed" | "note-selection" | "note-save") {
-            match name {
-                "note-changed" => self.note_changed(ui),
-                "note-selection" => self.note_selection(ui),
-                _ => self.save_note(ui),
+        if name == "note-save" {
+            self.autosave_note(ui);
+            return;
+        }
+        if ui.get_detached() && matches!(name, "note-changed" | "note-selection") {
+            if name == "note-changed" {
+                self.note_changed(ui);
+            } else {
+                self.note_selection(ui);
             }
             return;
         }
@@ -287,7 +302,6 @@ impl State {
                     | "animate-height"
                     | "note-layout"
                     | "note-selection"
-                    | "note-save"
                     | "frame"
                     | "scale"
                     | "scroll"
@@ -314,7 +328,6 @@ impl State {
             "note-next" if self.page == Page::Note => self.next_mode(ui),
             "note-changed" => self.note_changed(ui),
             "note-selection" => self.note_selection(ui),
-            "note-save" => self.save_note(ui),
             "note-layout" => self.show_note(ui, false),
             "note-append" if self.page == Page::Note && !ui.get_composing() => {
                 self.add_line(ui, &ui.get_query(), false)

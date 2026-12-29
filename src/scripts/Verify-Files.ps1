@@ -362,6 +362,8 @@ function Start-FileInstance([string]$Prefix) {
     Wait-FilePanel "$Prefix-settings" settings -Save
     Send-FileKey 0x1b
     Wait-FilePanel "$Prefix-ready" apps
+    Send-FileKey 9
+    Wait-FilePanel "$Prefix-first-tab" browse
 }
 function Stop-FileInstance {
     if (!$app) { return }

@@ -129,11 +129,10 @@ impl State {
     }
 
     pub(super) fn note_selection(&mut self, ui: &App) {
-        if self.note.shown {
+        if self.note.shown && !self.note.editor.is_composing() {
             self.sync_marks(ui);
             ui.set_note_active(self.note.editor.active());
             if let Some(desk) = &self.note.desk {
-                desk.set_active(ui.get_note_active());
                 desk.set_pinned(ui.get_note_pinned());
                 desk.set_reminded(ui.get_note_reminded());
                 #[cfg(not(windows))]
@@ -157,12 +156,21 @@ impl State {
         if !self.note.shown {
             return;
         }
+        self.note.dirty = true;
+        self.schedule_note_save(ui);
+        // A queued change for the previous word may arrive after the next
+        // composition has started. Leave both native views untouched.
+        if self.note.editor.is_composing() {
+            return;
+        }
         #[cfg(windows)]
         if let Err(e) = self.note.editor.sync_views() {
             ui.set_note_error(e.into());
         }
         self.note_selection(ui);
-        self.note.dirty = true;
+    }
+
+    fn schedule_note_save(&self, ui: &App) {
         let app = ui.as_weak();
         self.note.pending.start(
             TimerMode::SingleShot,
@@ -175,8 +183,25 @@ impl State {
         );
     }
 
+    pub(super) fn autosave_note(&mut self, ui: &App) {
+        if !self.note.shown || !self.note.dirty {
+            return;
+        }
+        // Preedit is not a save failure. A commit restarts the timer. Retry
+        // here too, since cancelling a candidate need not change the text.
+        if self.note.editor.is_composing() {
+            self.schedule_note_save(ui);
+            return;
+        }
+        self.save_note(ui);
+    }
+
     pub(super) fn note_format(&mut self, ui: &App, op: &str) {
         if self.special_format(ui, op) {
+            if let Some(desk) = &self.note.desk {
+                desk.set_pinned(ui.get_note_pinned());
+                desk.set_reminded(ui.get_note_reminded());
+            }
             return;
         }
         if !self.note.shown || (!ui.get_detached() && self.page != Page::Note) {
@@ -201,6 +226,8 @@ impl State {
         }
         if self.note.shown {
             self.note.pending.stop();
+            #[cfg(windows)]
+            self.note.editor.finish_input();
             self.save_note(ui);
             self.note.editor.hide(ui);
             self.note.shown = false;
@@ -224,6 +251,8 @@ impl State {
     }
     pub(super) fn flush_note_on_exit(&mut self) {
         self.note.pending.stop();
+        #[cfg(windows)]
+        self.note.editor.finish_input();
         if (self.note.shown || self.note.dirty)
             && let Err(e) = self.enqueue_note()
         {

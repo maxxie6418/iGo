@@ -116,9 +116,25 @@ impl State {
     }
     pub(super) fn close_service(&self, ui: &App) {
         ui.set_connection("".into());
+        ui.set_prompt_text("".into());
         ui.set_config_error("".into());
         ui.set_service_verified(false);
         ui.invoke_activate();
+    }
+    pub(super) fn save_prompt(&mut self, ui: &App) {
+        if self.page != Page::Settings {
+            return;
+        }
+        let chat = ui.get_connection() == "chat-prompt";
+        if let Err(message) = self.prefs.tools.set_prompt(chat, &ui.get_prompt_text()) {
+            ui.set_config_error(message.into());
+            return;
+        }
+        // Keep the current conversation, translations and credentials intact.
+        self.persist_service();
+        self.settings_rows(ui);
+        self.close_service(ui);
+        self.toast(ui, "提示词将在下次请求时生效");
     }
     fn apply_service(
         &mut self,
@@ -245,7 +261,8 @@ impl State {
         key: &str,
         remove: bool,
     ) {
-        if self.page != Page::Settings || ui.get_connection().is_empty() {
+        if self.page != Page::Settings || !matches!(ui.get_connection().as_str(), "cloud" | "model")
+        {
             return;
         }
         if let Err(e) = self.apply_service(ui, url, name, key, remove) {

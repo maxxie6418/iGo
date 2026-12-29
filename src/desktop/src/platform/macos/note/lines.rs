@@ -1,6 +1,6 @@
 //! Plain-text markers survive native copy, paste, accessibility reading and
 //! RTF export. All positions passed back to AppKit are UTF-16 offsets.
-use super::document::Face;
+use super::document::{self, Face};
 use objc2::{AnyThread, rc::Retained};
 use objc2_foundation::{NSAttributedString, NSMutableAttributedString, NSRange, NSString};
 
@@ -15,21 +15,38 @@ pub fn current(value: &NSString, index: usize) -> (NSRange, Marker) {
 // restores all source text, formatting and markers together.
 pub fn convert(
     source: &NSAttributedString,
-    selection: NSRange,
+    mut selection: NSRange,
     op: &str,
+    triggered: bool,
+    heading: bool,
 ) -> (NSRange, Retained<NSMutableAttributedString>, NSRange) {
     let text = source.string();
     let span = text.lineRangeForRange(selection);
     let value = source.attributedSubstringFromRange(span);
-    let mutable = NSMutableAttributedString::initWithAttributedString(
+    let mut mutable = NSMutableAttributedString::initWithAttributedString(
         NSMutableAttributedString::alloc(),
         &value,
     );
+    if triggered {
+        // Strip the typed command in the same edit as its effect. Undo will
+        // restore the user's exact prefix, including any existing styling.
+        mutable.deleteCharactersInRange(NSRange::new(
+            selection.location - span.location,
+            selection.length,
+        ));
+        selection.length = 0;
+    }
+    if matches!(op, "heading" | "plain") {
+        mutable = document::styled(&mutable, false, |face| Face { heading, ..face });
+        if op == "heading" {
+            return (span, mutable, selection);
+        }
+    }
     let mut number = match span.location.checked_sub(1).map(|i| current(&text, i).1) {
         Some(Marker::Number(n)) => n.saturating_add(1),
         _ => 1,
     };
-    let original = value.string();
+    let original = mutable.string();
     let mut changes = Vec::new();
     let mut offset = 0;
     let mut first = None;
@@ -39,12 +56,16 @@ pub fn convert(
         let target = match op {
             "bullet" => Marker::Bullet,
             "number" => Marker::Number(number),
-            _ => Marker::Task(false),
+            "task" => Marker::Task(false),
+            "quote" => Marker::Quote,
+            _ => Marker::None,
         };
         let remove = *first.get_or_insert(before.mask() == target.mask());
         let after = if remove { Marker::None } else { target };
-        let old = before.prefix().encode_utf16().count();
-        changes.push((NSRange::new(offset, old), after.prefix()));
+        if before != after {
+            let old = before.prefix().encode_utf16().count();
+            changes.push((NSRange::new(offset, old), after.prefix()));
+        }
         offset = line.end();
         number = number.saturating_add(1);
         if offset >= original.length() {
@@ -74,4 +95,40 @@ pub fn convert(
         mutable,
         NSRange::new(start, end.saturating_sub(start)),
     )
+}
+
+#[cfg(test)]
+pub(super) fn check_editing() {
+    let face = Face {
+        underline: true,
+        strike: true,
+        ..Face::default()
+    };
+    for (input, op, prefix) in [
+        ("## ", "heading", ""),
+        ("• [ ] ", "task", "☐ "),
+        ("/引用", "quote", "│ "),
+    ] {
+        let source = face.string(&format!("🍎\n{input}正文"));
+        let trigger = NSRange::new(3, input.encode_utf16().count());
+        let (span, line, caret) = convert(&source, trigger, op, true, op == "heading");
+        assert_eq!(span.location, 3);
+        assert_eq!(line.string().to_string(), format!("{prefix}正文"));
+        let start = prefix.encode_utf16().count();
+        assert_eq!(caret, NSRange::new(3 + start, 0));
+        let encoded = document::encode(&line).unwrap();
+        let restored = document::decode(&encoded.to_vec()).unwrap();
+        let style = Face::at(&restored, start, &mut NSRange::default());
+        assert!(style.underline && style.strike);
+        assert_eq!(style.heading, op == "heading");
+    }
+    let source = Face {
+        heading: true,
+        ..face
+    }
+    .string("│ 猫🍎\n☐ 写");
+    let (_, line, selection) = convert(&source, NSRange::from(2..9), "plain", false, false);
+    assert_eq!(line.string().to_string(), "猫🍎\n写");
+    assert_eq!(selection, NSRange::from(0..5));
+    assert!(Face::at(&line, 0, &mut NSRange::default()) == face);
 }

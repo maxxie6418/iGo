@@ -12,15 +12,21 @@ namespace IGoDelivery
     static class Setup
     {
         // Shared with the previous product to protect the same user profile.
-        const string LockName = @"Local\iSpace.Resident.iSpace-rewrite";
+        const string ResidentClass = "iSpace.Resident.iSpace-rewrite";
+        const string LockName = @"Local\" + ResidentClass;
         static readonly Assembly Binary = Assembly.GetExecutingAssembly();
+        static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        static readonly string Programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs,
+            Environment.SpecialFolderOption.DoNotVerify);
+        static readonly string Desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory,
+            Environment.SpecialFolderOption.DoNotVerify);
 
         static string ProfileLock()
         {
             var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
             byte[] data = new byte[user.BinaryLength];
             user.GetBinaryForm(data, 0);
-            return @"Global\iSpace.Resident.iSpace-rewrite." + BitConverter.ToString(data).Replace("-", "");
+            return @"Global\" + ResidentClass + "." + BitConverter.ToString(data).Replace("-", "");
         }
 
         static Mutex Acquire(string name)
@@ -32,7 +38,8 @@ namespace IGoDelivery
             throw new IOException("iGo 或旧版 iSpace 正在运行或更新。请用 Ctrl+Q 退出所有版本，再重试。");
         }
 
-        static bool Confirm(bool installed, bool login, string path, out bool selected)
+#if UNINSTALL
+        static bool ConfirmRemoval(out bool selected)
         {
             using (var icon = Icon.ExtractAssociatedIcon(Binary.Location))
             using (var form = new Form {
@@ -58,7 +65,6 @@ namespace IGoDelivery
                 form.AcceptButton = ok;
                 form.CancelButton = cancel;
                 form.Controls.AddRange(new Control[] { heading, description, cancel, ok });
-#if UNINSTALL
                 heading.Text = "卸载 iGo";
                 description.Text = "安装版和免安装版共用当前账户的数据。\n完整卸载将清空两者的便签、偏好与服务凭据。";
                 var keep = new RadioButton { Text = "仅卸载程序，保留设置与数据", Left = 24,
@@ -67,15 +73,6 @@ namespace IGoDelivery
                     Top = 150, AutoSize = true };
                 form.Controls.Add(keep);
                 ok.Text = "卸载";
-#else
-                heading.Text = (installed ? "更新或修复 iGo" : "为当前用户安装 iGo") + "   " + Build.Version;
-                description.Text = Build.Edition + "  ·  安装版与免安装版共用设置、收藏和服务凭据。\n安装会添加开始菜单入口，原有用户数据保留。";
-                form.Controls.Add(new Label { Text = path, Left = 22, Top = 114, Width = 426,
-                    Height = 24, AutoEllipsis = true, ForeColor = Color.FromArgb(69, 84, 102) });
-                var option = new CheckBox { Text = "登录 Windows 时在后台启动", Left = 24, Top = 150,
-                    Checked = login, AutoSize = true };
-                ok.Text = installed ? "更新或修复" : "安装";
-#endif
                 form.Controls.Add(option);
                 var accepted = form.ShowDialog() == DialogResult.OK;
                 selected = option.Checked;
@@ -83,11 +80,9 @@ namespace IGoDelivery
             }
         }
 
-#if UNINSTALL
         // The child holds a second handle to the same mutex until the final
-        // verification completes. The resource is static; no generated commands,
-        // user paths, script files or PowerShell policy switches are involved.
-        static void Finish(string digest, bool full)
+        // verification completes. The validated path travels only as data.
+        static void Finish(string digest, bool full, string install)
         {
             string readyName = @"Local\iGo.Remove." + Guid.NewGuid().ToString("N");
             using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName))
@@ -102,6 +97,7 @@ namespace IGoDelivery
                 start.EnvironmentVariables["IGO_PARENT"] = Process.GetCurrentProcess().Id.ToString();
                 start.EnvironmentVariables["IGO_READY"] = readyName;
                 start.EnvironmentVariables["IGO_DIGEST"] = digest;
+                start.EnvironmentVariables["IGO_INSTALL"] = install;
                 start.EnvironmentVariables["IGO_CHECK"] = full ? "--check-full" : "--check-program";
                 start.EnvironmentVariables["IGO_FINISHED"] = full
                     ? "已卸载 iGo 并清理当前账户选定的共享数据。"
@@ -121,6 +117,49 @@ namespace IGoDelivery
                 }
             }
         }
+#else
+        static void CheckLocation(string registered)
+        {
+            if (UserEntries.InstalledLocation() != registered)
+                throw new IOException("安装位置已变化，请重新运行。");
+            UserEntries.CheckLegacyInstall();
+        }
+
+        internal static string Install(Layout paths, string registered, bool login, Action<int, string> report)
+        {
+            // Finish extracting before interrupting the old reminder scheduler.
+            var payload = Deployment.Payload(Binary, report);
+            string profile = ProfileLock();
+            using (Acquire(profile + ".Setup"))
+            {
+                CheckLocation(registered);
+                var deployment = new Deployment(paths, new UserEntries(paths));
+                var app = new RunningApp(paths, deployment, ResidentClass);
+                bool stopped = registered != null && app.Stop(report);
+                return RunningApp.Update(stopped, () => {
+                    using (Acquire(LockName))
+                    using (Acquire(profile))
+                    {
+                        CheckLocation(registered);
+                        deployment.Install(payload, Build.Version, login, report);
+                    }
+                    if (stopped) report(98, "正在恢复后台提醒…");
+                }, app.Resume);
+            }
+        }
+
+        internal static void Complete(Layout paths, bool shortcut, bool launch)
+        {
+            // The user can leave the completion page open indefinitely. Recheck
+            // the registered installation before creating a link or starting it.
+            var entries = new UserEntries(paths);
+            if (shortcut) new DesktopShortcut(paths, entries, Desktop).Create();
+            if (!launch) return;
+            new Deployment(paths, entries).CheckExecutable();
+            using (Process.Start(new ProcessStartInfo(paths.Executable) {
+                WorkingDirectory = paths.Install, UseShellExecute = false
+            })) { }
+        }
 #endif
 
         [STAThread]
@@ -133,44 +172,45 @@ namespace IGoDelivery
             Application.SetCompatibleTextRenderingDefault(false);
             try
             {
-                var paths = new Layout(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    Environment.GetFolderPath(Environment.SpecialFolder.Programs, Environment.SpecialFolderOption.DoNotVerify));
-                var entries = new UserEntries(paths);
-                var state = entries.Read();
+                string registered = UserEntries.InstalledLocation();
+                // Let a new user choose a different folder even when the suggested
+                // default is inaccessible. Existing records must validate up front.
+                var paths = registered == null ? null : new Layout(Local, Programs, registered);
+                var entries = paths == null ? null : new UserEntries(paths);
+                if (entries != null && entries.Read() == null)
+                    throw new IOException("安装登记已变化，请重新运行。");
 #if UNINSTALL
-                if (state == null || !String.Equals(Binary.Location, paths.Uninstaller, StringComparison.OrdinalIgnoreCase))
+                if (paths == null || !String.Equals(Binary.Location, paths.Uninstaller, StringComparison.OrdinalIgnoreCase))
                     throw new IOException("请从 Windows 的已安装应用中卸载本账户的 iGo。");
                 if (checking)
                 {
                     new Deployment(paths, entries).CheckRemoved(args[0] == "--check-full");
                     return 0;
                 }
-#else
-                UserEntries.CheckLegacyInstall();
-#endif
                 bool choice;
-                if (!Confirm(state != null, entries.Login, paths.Install, out choice)) return 2;
-#if UNINSTALL
+                if (!ConfirmRemoval(out choice)) return 2;
                 if (choice && MessageBox.Show("确认删除以下目录中的便签及其备份、设置、收藏、最近记录、文件索引、缓存，以及对应的服务密钥？\n\n" +
                     paths.Data + "\n\n使用此目录的其他版本也会失去这些共享数据。此操作无法撤销，搜索目录中的个人文件将保留。",
                     "确认完整卸载", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                     MessageBoxDefaultButton.Button2) != DialogResult.Yes) return 2;
-#endif
                 using (Acquire(LockName))
                 using (Acquire(ProfileLock()))
                 {
+                    if (UserEntries.InstalledLocation() != registered)
+                        throw new IOException("安装位置已变化，请重新运行。");
+                    entries = new UserEntries(paths);
                     var deployment = new Deployment(paths, entries);
-#if UNINSTALL
-                    Finish(deployment.Remove(choice), choice);
-#else
-                    UserEntries.CheckLegacyInstall();
-                    deployment.Install(Deployment.Payload(Binary), Build.Version, choice);
-#endif
+                    Finish(deployment.Remove(choice, Desktop), choice, paths.Install);
                 }
-#if !UNINSTALL
-                MessageBox.Show("安装完成。请从开始菜单打开 iGo。", "iGo");
-#endif
                 return 0;
+#else
+                UserEntries.CheckLegacyInstall();
+                using (var form = new InstallForm(Local, Programs, registered, entries != null && entries.Login))
+                {
+                    Application.Run(form);
+                    return form.ExitCode;
+                }
+#endif
             }
             catch (Exception e)
             {

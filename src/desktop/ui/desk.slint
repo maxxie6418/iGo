@@ -6,15 +6,13 @@ component PaperButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     in property <bool> selected;
-    in property <bool> format-button;
     callback click();
     height: 24px; width: 27px; border-radius: 5px;
     accessible-role: button; accessible-label: label;
     accessible-action-default => {root.click();}
     background: selected ? Palette.paper-active : hit.has-hover ? Palette.paper-muted.with-alpha(0.09) : transparent;
     private property <color> ink: selected ? Palette.paper-accent : hit.has-hover ? Palette.paper-text : Palette.paper-muted;
-    if !format-button : Image { width: 15px; height: 15px; source: root.icon; colorize: root.ink; }
-    if format-button : Text { text: "Aa"; font-size: 14px; color: root.ink; font-weight: 600; horizontal-alignment: center; }
+    Image { width: 15px; height: 15px; source: root.icon; colorize: root.ink; }
     hit := TouchArea { mouse-cursor: pointer; clicked => {root.click();}
         Tooltip { PathTip {value: root.label;} }
     }
@@ -38,13 +36,11 @@ export component DeskWindow inherits Window {
         preview := TouchArea {mouse-cursor:pointer; clicked=>{root.dispatch("desk-focus");}}
         Timer {running:!preview.has-hover;interval:500ms;triggered=>{root.dispatch("desk-fold");}}
     }
-    in property <bool> tools;
-    in property <int> active;
     in property <bool> pinned;
     in property <bool> reminded;
     in property <string> status;
     out property <length> editor-top: 28px;
-    out property <length> editor-bottom: root.tools ? 33px : Metrics.paper-fold-size;
+    out property <length> editor-bottom: Metrics.paper-fold-size;
     callback dispatch(string);
     callback shift(float,float,bool);
     changed width => {root.dispatch("desk-layout");}
@@ -80,29 +76,27 @@ export component DeskWindow inherits Window {
         }
         Rectangle {
             x: 0; y: 0; width: parent.width; height: root.editor-top; background: Palette.paper-strip;
-            if root.status != "" : Text { text: root.status; width: parent.width - 132px; overflow: elide; horizontal-alignment: center;
+            if root.status != "" : Text { text: root.status; x: 92px; width: parent.width - 156px; overflow: elide; horizontal-alignment: center;
                 color: Palette.paper-text; font-size: 12px; }
             header := TouchArea {
                 opacity: self.has-hover ? 1 : 0;
                 animate opacity {duration: 140ms;}
                 PaperButton { x: 5px; icon: @image-url("icons/desk-merge.svg"); label: "收回便签"; click => {root.dispatch("desk-merge");} }
-                PaperButton { x: 33px; format-button: true; label: "文字格式"; selected: root.tools; click => { root.dispatch("desk-tools"); } }
+                NoteBar {
+                    x: 33px; width: 56px; height: 25px; paper: true; pinned: root.pinned; reminded: root.reminded;
+                    format(op) => {root.dispatch("desk-format-" + op);}
+                }
                 PaperButton { x: parent.width - 60px; icon: @image-url("icons/desk-front.svg"); selected: root.front;
                     label: root.front ? "取消窗口置顶" : "窗口置顶"; click => {root.dispatch("desk-front");} }
                 PaperButton { x: parent.width - 32px; icon: @image-url("icons/x.svg"); label: "关闭桌面便签，保留正文";
                     click => {root.dispatch("desk-close");} }
                 if root.status == "" : Rectangle {width: 30px; height: 3px; border-radius: 2px; background: Palette.paper-muted.with-alpha(0.32);}
                 TouchArea {
-                    x: 64px; width: parent.width - 128px; mouse-cursor: self.pressed ? grabbing : grab;
+                    x: 92px; width: parent.width - 156px; mouse-cursor: self.pressed ? grabbing : grab;
                     moved => { if self.pressed {root.shift((self.mouse-x - self.pressed-x)/1px,(self.mouse-y - self.pressed-y)/1px,false);} }
                     pointer-event(e) => {if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {root.dispatch("desk-drop");}}
                 }
             }
-        }
-        if root.tools : Rectangle {
-            x: 0; y: parent.height - self.height; width: parent.width; height: root.editor-bottom;
-            NoteBar { x: 9px; width: 256px; height: 25px; paper: true; active: root.active; pinned: root.pinned; reminded: root.reminded;
-                format(op) => {root.dispatch("desk-format-" + op);} }
         }
         Path {
             x: parent.width - self.width; y: parent.height - self.height;

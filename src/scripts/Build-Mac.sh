@@ -1,17 +1,30 @@
 #!/bin/bash
-# Apple 芯片本机开发包或双架构通用包。使用已锁定的工作区，按需带入本机生成的词典。
+# Apple 芯片本机开发包或双架构通用包，默认随附本地中英词典。
 set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ $(uname -s) == Darwin ]] || fail "请在 macOS 上运行。"
-[[ $# == 0 || ( $# == 1 && ( $1 == --no-build || $1 == --universal ) ) ]] || fail "用法：Build-Mac.sh [--no-build | --universal]"
-[[ $(uname -m) == arm64 || ${1:-} == --universal ]] || fail "Intel Mac 请使用 --universal。"
+mode=local
+edition=dictionary
+for option in "$@"; do
+    case "$option" in
+        --no-build|--universal)
+            [[ $mode == local ]] || fail "只能指定一种构建模式。"
+            mode=$option ;;
+        --lite) edition=lite ;;
+        *) fail "用法：Build-Mac.sh [--no-build | --universal] [--lite]" ;;
+    esac
+done
+[[ $(uname -m) == arm64 || $mode == --universal ]] || fail "Intel Mac 请使用 --universal。"
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$root/src"
 identifier=local.igo.rewrite
 output="$root/releases/iGo.app"
 dictionary="$root/.tmp/dictionary"
+if [[ $edition == dictionary && ! -e "$dictionary/zh-en.isd" && ! -L "$dictionary/zh-en.isd" ]]; then
+    /usr/bin/python3 "$root/src/scripts/Build-Dictionary.py"
+fi
 
 # 版本和目标目录都从同一 Cargo 工作区获取，兼容 CARGO_TARGET_DIR。
 metadata=$(cargo metadata --locked --no-deps --format-version 1 | /usr/bin/python3 -c '
@@ -22,11 +35,11 @@ print(workspace["target_directory"])
 ')
 version=${metadata%%$'\n'*}
 binary="${metadata#*$'\n'}/release/iGo"
-if [[ ${1:-} != --no-build ]]; then
+if [[ $mode != --no-build ]]; then
     cargo build --release --locked -p igo-desktop
 fi
 [[ -f "$binary" && -x "$binary" && ! -L "$binary" ]] || fail "未找到可执行文件 $binary"
-if [[ ${1:-} == --universal ]]; then
+if [[ $mode == --universal ]]; then
     other=aarch64-apple-darwin
     if [[ $(uname -m) == arm64 ]]; then other=x86_64-apple-darwin; fi
     cargo build --release --locked -p igo-desktop --target "$other"
@@ -50,7 +63,7 @@ contents="$bundle/Contents"
 resources="$contents/Resources"
 icons="$stage/iGo.iconset"
 mkdir -p "$contents/MacOS" "$resources" "$icons"
-if [[ ${1:-} == --universal ]]; then
+if [[ $mode == --universal ]]; then
     lipo -create "$binary" "$second" -output "$contents/MacOS/iGo"
     chmod 755 "$contents/MacOS/iGo"
     lipo "$contents/MacOS/iGo" -verify_arch arm64
@@ -59,7 +72,7 @@ else
     install -m 755 "$binary" "$contents/MacOS/iGo"
 fi
 
-if [[ -e "$dictionary/zh-en.isd" || -L "$dictionary/zh-en.isd" ]]; then
+if [[ $edition == dictionary ]]; then
     mkdir "$resources/dictionary"
     for item in zh-en.isd NOTICE.txt; do
         [[ -f "$dictionary/$item" && ! -L "$dictionary/$item" ]] || fail "缺少可验证的词包文件 $item"
@@ -67,8 +80,6 @@ if [[ -e "$dictionary/zh-en.isd" || -L "$dictionary/zh-en.isd" ]]; then
     done
     hash=$(shasum -a 256 < "$resources/dictionary/zh-en.isd" | awk '{print $1}')
     grep -Fqix "zh-en.isd SHA-256 $hash" "$resources/dictionary/NOTICE.txt" || fail "词包和 NOTICE.txt 校验不一致。"
-else
-    echo "未找到本地词包，将生成不含词典的开发包。" >&2
 fi
 
 # 与窗口共用 E2 图形，仅为 Dock 保留四周透明边距。

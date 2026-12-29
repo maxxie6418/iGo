@@ -88,6 +88,11 @@ impl State {
         self.input_state(ui);
     }
     pub(super) fn next_mode(&mut self, ui: &App) {
+        // The collapsed search field precedes the first visible mode.
+        if ui.get_home() && ui.get_collapsed() {
+            self.browse(ui);
+            return;
+        }
         let pages = self.mode_pages().collect::<Vec<_>>();
         if pages.len() > 1 {
             // All apps and favorites share the first toolbar slot with Home.

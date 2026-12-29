@@ -1,7 +1,9 @@
 //! Bridge Win32 notifications to the Slint controller without re-entering
 //! a mutable controller borrow during SendMessageW or SetFocus.
-use super::{App, Control, re, stream};
-use slint::ComponentHandle;
+mod menu;
+mod slash;
+
+use super::{App, Control, ime, re, stream};
 use std::{
     cell::Cell,
     ptr::null_mut,
@@ -36,15 +38,21 @@ pub(super) struct Hooks {
     pub(super) composing: Cell<bool>,
     pub(super) wants_focus: Cell<bool>,
     swallow: Cell<u16>,
+    slash: slash::Picker,
+    menu: Cell<Option<menu::Menu>>,
     pub(super) hint_color: Cell<u32>,
     hint_visible: Cell<bool>,
     pending: Arc<AtomicU8>,
 }
 
 impl Hooks {
-    pub(super) fn attach(ui: &App, parent: HWND, edit: Control) -> Result<Rc<Self>, String> {
+    pub(super) fn attach(
+        ui: slint::Weak<App>,
+        parent: HWND,
+        edit: Control,
+    ) -> Result<Rc<Self>, String> {
         let hooks = Rc::new(Self {
-            ui: ui.as_weak(),
+            ui,
             parent: Cell::new(parent),
             child: Cell::new(edit.0),
             moved: Cell::new(false),
@@ -56,6 +64,8 @@ impl Hooks {
             composing: Cell::new(false),
             wants_focus: Cell::new(false),
             swallow: Cell::new(0),
+            slash: Default::default(),
+            menu: Cell::new(None),
             hint_color: Cell::new(0),
             hint_visible: Cell::new(false),
             pending: Arc::default(),
@@ -87,6 +97,7 @@ impl Hooks {
         // Install the new parent's callback before transferring the child.
         // Both HWNDs belong to our UI thread. A failed transfer leaves the
         // original parent, child, selection and undo stack intact.
+        self.slash.close();
         let ptr = Rc::into_raw(self.clone());
         unsafe {
             if SetWindowSubclass(target, Some(subclass), ptr as usize, ptr as usize) == 0 {
@@ -116,6 +127,7 @@ impl Hooks {
     }
 
     pub(super) fn detach(&self) {
+        self.slash.close();
         let parent = self.parent.replace(null_mut());
         let child = self.child.replace(null_mut());
         if !parent.is_null() {
@@ -132,6 +144,20 @@ impl Hooks {
     pub(super) fn edit(&self) -> Option<Control> {
         let child = self.child.get();
         (!child.is_null()).then_some(Control(child))
+    }
+
+    pub(super) fn release_input(&self) {
+        if self.composing.get()
+            && let Some(edit) = self.edit()
+            && unsafe { GetFocus() } == edit.0
+        {
+            // Let RichEdit and the current IME settle preedit synchronously
+            // before we snapshot or destroy the child.
+            self.wants_focus.set(false);
+            unsafe {
+                SetFocus(self.parent.get());
+            }
+        }
     }
 
     fn notify(&self, op: &'static str) {
@@ -186,9 +212,14 @@ impl Hooks {
     }
 
     fn error(&self, message: String) {
-        let _ = self
-            .ui
-            .upgrade_in_event_loop(move |ui| ui.invoke_action("note-error".into(), message.into()));
+        let paper = self.paper.get();
+        let _ = self.ui.upgrade_in_event_loop(move |ui| {
+            if paper {
+                ui.invoke_command(format!("desk-error-{message}").into());
+            } else {
+                ui.invoke_action("note-error".into(), message.into());
+            }
+        });
     }
 
     fn receive(&self, msg: u32, wp: usize, lp: isize) {
@@ -222,6 +253,7 @@ impl Hooks {
     }
 
     fn paste(&self, edit: Control) {
+        self.slash.close();
         if !self.composing.get()
             && let Err(message) = edit.paste()
         {
@@ -234,6 +266,31 @@ impl Hooks {
         let down = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
         let ctrl = down(VK_CONTROL);
         let shift = down(VK_SHIFT);
+        if self.slash.is_open() {
+            if !ctrl && !shift && !down(VK_MENU) && self.picker_key(edit, vk) {
+                self.swallow.set(vk);
+                return true;
+            }
+            if ctrl
+                || down(VK_MENU)
+                || matches!(
+                    vk,
+                    VK_LEFT
+                        | VK_RIGHT
+                        | VK_HOME
+                        | VK_END
+                        | VK_PRIOR
+                        | VK_NEXT
+                        | VK_DELETE
+                        | VK_F6
+                        | VK_F1
+                        | VK_TAB
+                        | VK_RETURN
+                )
+            {
+                self.slash.close();
+            }
+        }
         if down(VK_MENU) {
             if vk != VK_RETURN {
                 return false;
@@ -257,24 +314,31 @@ impl Hooks {
                     && ui.get_detached()
                     && self.paper.get()
                 {
-                    self.notify(match op {
-                        "back" | "toggle" => "desk-close",
-                        "note-next" | "note-tools" => "desk-tools",
-                        _ => op,
-                    });
+                    match op {
+                        "back" | "toggle" => self.notify("desk-close"),
+                        "note-next" | "note-tools" => unsafe {
+                            PostMessageW(edit.0, WM_CONTEXTMENU, edit.0 as usize, -1);
+                        },
+                        _ => self.notify(op),
+                    }
                 } else {
                     self.notify(op);
                 }
             }
         } else if (ctrl && vk == VK_V) || (shift && vk == VK_INSERT) {
             self.paste(edit);
-        } else if ctrl && matches!(vk, VK_B | VK_I) {
+        } else if ctrl && (matches!(vk, VK_B | VK_I | VK_U | VK_OEM_5) || (shift && vk == VK_X)) {
             if !repeat {
-                if let Err(message) = edit.command(if vk == VK_B { "bold" } else { "italic" }) {
-                    self.error(message);
-                } else {
-                    self.refresh(true);
-                }
+                self.run_menu_item(
+                    edit,
+                    match vk {
+                        VK_B => "bold",
+                        VK_I => "italic",
+                        VK_X => "strike",
+                        VK_OEM_5 => "clear",
+                        _ => "underline",
+                    },
+                );
             }
         } else if vk != VK_RETURN || shift || !edit.enter(ctrl) {
             return false;
@@ -341,6 +405,7 @@ impl Hooks {
     fn input(&self, edit: Control, msg: u32, wp: usize, lp: isize) -> bool {
         match msg {
             WM_SETFOCUS => {
+                ime::ensure_context(edit.0);
                 if let Some(other) = self.peer.borrow().upgrade() {
                     other.wants_focus.set(false);
                 }
@@ -352,10 +417,12 @@ impl Hooks {
                 let _ = self.ui.upgrade_in_event_loop(move |ui| {
                     if unsafe { GetFocus() } as usize == child {
                         ui.set_tool_focus(-1);
+                        ime::ensure_context(child as HWND);
                     }
                 });
             }
             WM_IME_STARTCOMPOSITION => {
+                self.slash.hide();
                 self.swallow.set(0);
                 self.composing.set(true);
                 unsafe {
@@ -363,18 +430,10 @@ impl Hooks {
                 }
             }
             WM_IME_ENDCOMPOSITION | WM_KILLFOCUS => {
+                if msg == WM_KILLFOCUS {
+                    self.slash.close();
+                }
                 self.swallow.set(0);
-                if self.composing.replace(false) {
-                    unsafe {
-                        InvalidateRect(edit.0, null_mut(), 1);
-                    }
-                    self.refresh(true);
-                }
-                if msg == WM_KILLFOCUS
-                    && let Err(e) = self.sync()
-                {
-                    self.error(e)
-                }
             }
             WM_PASTE | re::EM_PASTESPECIAL => {
                 self.paste(edit);
@@ -387,11 +446,30 @@ impl Hooks {
                 return true;
             }
             _ if self.composing.get() => {}
+            WM_CHAR if wp == 32 && self.markdown(edit) => return true,
+            WM_RBUTTONDOWN => {
+                self.slash.close();
+                unsafe {
+                    SetFocus(edit.0);
+                }
+                return true;
+            }
+            WM_RBUTTONUP | WM_CONTEXTMENU => {
+                self.slash.close();
+                self.context_menu(edit, msg, lp);
+                return true;
+            }
+            slash::CHOOSE => {
+                self.choose(edit, Some(lp as HWND));
+                return true;
+            }
+            WM_VSCROLL | WM_MOUSEWHEEL | WM_SHOWWINDOW | WM_SIZE => self.slash.close(),
             // Keep the host's web-search shortcut out of the editor.
             WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR if wp == VK_RETURN as usize => return true,
             WM_KEYDOWN => return self.key(edit, wp as u16, lp & (1 << 30) != 0),
             WM_KEYUP if self.swallow.get() == wp as u16 => self.swallow.set(0),
             WM_LBUTTONDOWN => {
+                self.slash.close();
                 let pt = POINT {
                     x: lp as i16 as i32,
                     y: (lp >> 16) as i16 as i32,
@@ -429,15 +507,50 @@ unsafe extern "system" fn subclass(
             state.parent.set(null_mut());
         }
         if state.child.get() == hwnd {
+            state.slash.close();
             state.child.set(null_mut());
         }
         state.remove(hwnd);
     } else if hwnd == state.parent.get() {
         state.receive(msg, wp, lp);
-    } else if hwnd == state.child.get() && state.input(Control(hwnd), msg, wp, lp) {
-        return 0;
+    } else if hwnd == state.child.get() {
+        if wp == 0
+            && lp != 0
+            && matches!(msg, WM_MEASUREITEM | WM_DRAWITEM)
+            && let Some(menu) = state.menu.get()
+            && unsafe { menu.paint_message(msg, lp) }
+        {
+            return 1;
+        }
+        if state.input(Control(hwnd), msg, wp, lp) {
+            return 0;
+        }
     }
     let result = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+    // RichEdit may commit or discard marked text during either message.
+    // Mirror only the resulting document, including after cancellation.
+    if state.child.get() == hwnd && matches!(msg, WM_IME_ENDCOMPOSITION | WM_KILLFOCUS) {
+        if state.composing.replace(false) {
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 1);
+            }
+            state.refresh(true);
+        }
+        if msg == WM_KILLFOCUS
+            && let Err(e) = state.sync()
+        {
+            state.error(e);
+        }
+    }
+    if state.child.get() == hwnd
+        && !state.composing.get()
+        && (matches!(msg, WM_CHAR | WM_IME_ENDCOMPOSITION)
+            || (msg == WM_KEYDOWN && wp as u16 == VK_BACK))
+    {
+        state
+            .slash
+            .update(Control(hwnd), msg == WM_CHAR && wp == b'/' as usize);
+    }
     // Some RichEdit builds keep the old WM_COMMAND destination after
     // SetParent. Observe mutations at the child as well. The shared queue
     // coalesces these with any actual EN_CHANGE / EN_SELCHANGE notifications.
@@ -451,7 +564,7 @@ unsafe extern "system" fn subclass(
             | WM_CLEAR
             | WM_CUT
             | WM_CONTEXTMENU => state.refresh(true),
-            WM_KEYDOWN if wp as u16 == VK_DELETE => state.refresh(true),
+            WM_KEYDOWN if matches!(wp as u16, VK_DELETE | VK_BACK) => state.refresh(true),
             WM_LBUTTONUP | WM_KEYUP => state.refresh(false),
             _ => {}
         }

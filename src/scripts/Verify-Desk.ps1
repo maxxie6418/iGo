@@ -300,24 +300,31 @@ function Save-Paper([IntPtr]$W,[string]$Name) {
         $bmp.Save("$run/$Name.png",[Drawing.Imaging.ImageFormat]::Png)
     }finally{$bmp.Dispose()}
 }
-# Detect a missing toolbar, stale header hover, or a return to white chrome.
+# The fixture has five short lines. Its lower margin should be empty paper.
 # Compare logical sample bands, leaving font and icon rasterization to the host.
 function Test-PaperChrome([string]$Name,[bool]$Hover) {
     $image=[Drawing.Bitmap]::new("$run/$Name.png")
     try {
         $scale=$image.Width/336
         $head=0
-        $tools=0
+        $footer=0
+        $pin=0
+        $reminder=0
         foreach ($x in 6..265) {
             $px=[int]($x*$scale)
             foreach ($y in 5..22) {
-                if ($image.GetPixel($px,[int]($y*$scale)).R -lt 180) { $head++ }
-                if ($image.GetPixel($px,[int](($y+286)*$scale)).R -lt 180) { $tools++ }
+                if ($image.GetPixel($px,[int]($y*$scale)).R -lt 180) {
+                    $head++
+                    if ($x -in 37..55) { $pin++ }
+                    if ($x -in 66..84) { $reminder++ }
+                }
+                if ($image.GetPixel($px,[int](($y+286)*$scale)).R -lt 180) { $footer++ }
             }
         }
         if (($Hover -and $head -lt 20) -or (!$Hover -and $head -gt 0)) {throw "Unexpected header visibility in $Name"}
-        if ($tools -lt 80 -or $image.GetPixel([int](280*$scale),[int](300*$scale)).B -gt 205) {throw "Missing paper toolbar in $Name"}
-        Write-Host "Verified $Name header and paper toolbar"
+        if ($Hover -and ($pin -lt 5 -or $reminder -lt 5)) {throw "Missing pin or reminder in $Name"}
+        if ($footer -gt 0 -or $image.GetPixel([int](280*$scale),[int](300*$scale)).B -gt 205) {throw "Unexpected formatting toolbar or missing paper background in $Name"}
+        Write-Host "Verified $Name header and clear paper footer"
     }finally{$image.Dispose()}
 }
 
@@ -366,6 +373,8 @@ foreach ($round in 1,2) {
         Start-Sleep -Milliseconds 600
         $main=[WindowProbe]::Visible($app)
         $w=$main.Handle
+        [DeskProbe]::Tab($app,$w)
+        Wait-Paper { [WindowProbe]::Visible($app).Expanded } 'apps on first Tab'
         if ($round -eq 1) {
             [DeskProbe]::Tab($app,$w)
             Wait-Paper { (Get-Editor $w) -ne [IntPtr]::Zero } 'editor'
@@ -379,13 +388,12 @@ foreach ($round in 1,2) {
             Wait-Paper {[DeskProbe]::FoldCorner($app,$desk)} 'native fold cutout'
             Save-Paper $desk '02-paper'
             Save-Paper $w '03-preview'
-            [DeskProbe]::Click($app,$desk,47,14)
             [DeskProbe]::Grip($app,$desk,$true)
             try {Save-Paper $desk '04-hover'} finally {[DeskProbe]::Grip($app,$desk,$false)}
             [DeskProbe]::Hover($app,$desk,285,298)
-            Save-Paper $desk '04-tools'
+            Save-Paper $desk '04-idle'
             Test-PaperChrome '04-hover' $true
-            Test-PaperChrome '04-tools' $false
+            Test-PaperChrome '04-idle' $false
             [DeskProbe]::Click($app,$desk,288,14)
             Wait-Paper {[DeskProbe]::Front($app,$desk)} 'topmost'
             if ($CheckComposition) {

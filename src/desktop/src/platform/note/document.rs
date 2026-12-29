@@ -22,6 +22,20 @@ const BODY: i32 = 15 * 15; // RichEdit uses twips, at 96 logical dpi
 // RTF uses half-points. Round down 19 logical pixels to keep the
 // heading identity stable when a saved document is loaded again.
 const HEADING: i32 = 28 * 10;
+
+// Command, active-state bit, native mask and effect. Paragraph formatting
+// deliberately leaves these independent inline styles intact.
+const INLINE: [(&str, i32, re::CFM_MASK, re::CFE_EFFECTS); 4] = [
+    ("bold", 2, re::CFM_BOLD, re::CFE_BOLD),
+    ("italic", 4, re::CFM_ITALIC, re::CFE_ITALIC),
+    ("underline", 128, re::CFM_UNDERLINE, re::CFE_UNDERLINE),
+    ("strike", 256, re::CFM_STRIKEOUT, re::CFE_STRIKEOUT),
+];
+
+fn inline_mask() -> re::CFM_MASK {
+    re::CFM_BOLD | re::CFM_ITALIC | re::CFM_UNDERLINE | re::CFM_STRIKEOUT
+}
+
 impl Control {
     fn document(self) -> Option<re::ITextDocument> {
         let mut ole = std::ptr::null_mut::<std::ffi::c_void>();
@@ -58,6 +72,19 @@ impl Control {
         );
         buf.truncate(n.max(0) as usize);
         buf
+    }
+
+    pub(super) fn text_range(self, range: Range<usize>) -> Option<String> {
+        // TOM preserves the requested end when the start splits an emoji or
+        // a variation sequence. EM_GETTEXTRANGE can drop the final unit.
+        let doc = self.document()?;
+        let text = unsafe {
+            doc.Range(range.start as i32, range.end as i32)
+                .ok()?
+                .GetText()
+                .ok()?
+        };
+        Some(String::from_utf16_lossy(&text))
     }
 
     pub(super) fn selection(self) -> Range<usize> {
@@ -192,111 +219,160 @@ impl Control {
         let f = self.format();
         let text = self.text();
         let current = marker(&text[paragraph(&text, self.selection().start)]);
-        current.mask()
-            | i32::from(f.dwMask.contains(re::CFM_SIZE) && f.yHeight >= HEADING)
-            | (i32::from(f.dwMask.contains(re::CFM_BOLD) && f.dwEffects.contains(re::CFE_BOLD))
-                << 1)
-            | (i32::from(f.dwMask.contains(re::CFM_ITALIC) && f.dwEffects.contains(re::CFE_ITALIC))
-                << 2)
+        let mut active =
+            current.mask() | i32::from(f.dwMask.contains(re::CFM_SIZE) && f.yHeight >= HEADING);
+        for (_, bit, mask, effect) in INLINE {
+            if f.dwMask.contains(mask) && f.dwEffects.contains(effect) {
+                active |= bit;
+            }
+        }
+        active
     }
 
     pub(super) fn command(self, op: &str) -> Result<(), String> {
         if op == "copy" {
             return self.copy_all();
         }
+        self.style(op, None)
+    }
+
+    pub(super) fn apply_prefix(self, trigger: Range<usize>, op: &str) -> Result<(), String> {
+        if trigger.is_empty() || trigger.end > self.size() {
+            return Err("便签指令已失效".into());
+        }
+        self.style(op, Some(trigger))
+    }
+
+    fn style(self, op: &str, trigger: Option<Range<usize>>) -> Result<(), String> {
         self.send(re::EM_STOPGROUPTYPING, 0, 0);
-        let mut f = re::CHARFORMATW::default();
         match op {
-            "bold" | "italic" => {
-                let (mask, effect) = if op == "bold" {
-                    (re::CFM_BOLD, re::CFE_BOLD)
-                } else {
-                    (re::CFM_ITALIC, re::CFE_ITALIC)
-                };
-                let old = self.format();
-                f.dwMask = mask;
-                if !old.dwMask.contains(mask) || !old.dwEffects.contains(effect) {
-                    f.dwEffects = effect;
-                }
-                self.apply(re::SCF_SELECTION, f);
-            }
-            "heading" => {
-                let sel = self.selection();
-                let span = selected_lines(&self.text(), &sel);
+            "heading" => self.group(trigger, || {
                 let on = self.format().yHeight < HEADING;
-                // Heading, bold and italic are independent toolbar toggles.
-                f.dwMask = re::CFM_SIZE;
-                f.yHeight = if on { HEADING } else { BODY };
-                if span != sel {
-                    self.select(span.clone());
-                }
-                self.apply(re::SCF_SELECTION, f);
-                if span != sel {
-                    self.select(sel);
-                }
-            }
-            "rule" => {
-                let text = self.text();
-                let sel = self.selection();
-                let line = paragraph(&text, sel.start);
-                let lead = if sel.start == line.start { "" } else { "\r" };
-                let rule = format!("{lead}{RULE}\r");
-                if text.len().saturating_sub(sel.len()) + rule.encode_utf16().count() > stream::MAX
-                {
-                    return Err(stream::TOO_LARGE.into());
-                }
-                self.group(|| {
-                    self.replace(&rule);
-                    let caret = self.selection().end;
-                    self.select(sel.start + lead.len()..caret.saturating_sub(1));
-                    // Keep the forty glyphs on one line even with a vertical
-                    // scrollbar or a heading immediately before the rule.
-                    self.regular(13 * 15);
-                    self.select(caret..caret);
-                    self.regular(BODY);
+                self.paragraph_height(if on { HEADING } else { BODY });
+            }),
+            "plain" | "bullet" | "number" | "task" | "quote" => self.list(op, trigger)?,
+            "rule" => self.rule(trigger.unwrap_or_else(|| self.selection()))?,
+            "clear" => self.group(trigger, || {
+                self.apply(
+                    re::SCF_SELECTION,
+                    re::CHARFORMATW {
+                        dwMask: inline_mask(),
+                        ..Default::default()
+                    },
+                );
+            }),
+            _ => {
+                let (_, _, mask, effect) = INLINE
+                    .into_iter()
+                    .find(|&(name, ..)| name == op)
+                    .ok_or("未知便签操作")?;
+                self.group(trigger, || {
+                    let old = self.format();
+                    let mut f = re::CHARFORMATW {
+                        dwMask: mask,
+                        ..Default::default()
+                    };
+                    if !old.dwMask.contains(mask) || !old.dwEffects.contains(effect) {
+                        f.dwEffects = effect;
+                    }
+                    self.apply(re::SCF_SELECTION, f);
                 });
             }
-            "bullet" | "number" | "task" => self.list(op)?,
-            _ => return Err("未知便签操作".into()),
         }
         self.send(EM_SCROLLCARET, 0, 0);
         Ok(())
     }
 
-    fn regular(self, height: i32) {
-        self.apply(
-            re::SCF_SELECTION,
-            re::CHARFORMATW {
-                dwMask: re::CFM_SIZE | re::CFM_BOLD | re::CFM_ITALIC,
-                yHeight: height,
-                ..Default::default()
-            },
-        );
-    }
-
-    fn group(self, change: impl FnOnce()) {
-        let group = self
-            .document()
-            .filter(|doc| unsafe { doc.BeginEditCollection() }.is_ok());
-        change();
-        if let Some(doc) = group {
-            let _ = unsafe { doc.EndEditCollection() };
-        }
-    }
-
-    fn list(self, op: &str) -> Result<(), String> {
+    fn rule(self, sel: Range<usize>) -> Result<(), String> {
         let text = self.text();
-        let mut sel = self.selection();
+        let line = paragraph(&text, sel.start);
+        let lead = if sel.start == line.start { "" } else { "\r" };
+        let rule = format!("{lead}{RULE}\r");
+        if text.len().saturating_sub(sel.len()) + rule.encode_utf16().count() > stream::MAX {
+            return Err(stream::TOO_LARGE.into());
+        }
+        self.group(None, || {
+            self.select(sel.clone());
+            self.replace(&rule);
+            let caret = self.selection().end;
+            self.select(sel.start + lead.len()..caret.saturating_sub(1));
+            // Keep the forty glyphs on one line even with a vertical
+            // scrollbar or a heading immediately before the rule.
+            self.regular(13 * 15);
+            self.select(caret..caret);
+            self.regular(BODY);
+        });
+        Ok(())
+    }
+
+    fn list(self, op: &str, trigger: Option<Range<usize>>) -> Result<(), String> {
+        // Preflight the resulting text before editing so even a full
+        // document keeps the typed command on failure.
+        let mut text = self.text();
+        let mut sel = if let Some(range) = &trigger {
+            text.drain(range.clone());
+            range.start..range.start
+        } else {
+            self.selection()
+        };
         let changes = list_changes(&text, &sel, op, stream::MAX).ok_or(stream::TOO_LARGE)?;
-        self.group(|| {
+        self.group(trigger, || {
             for change in changes.into_iter().rev() {
                 change.adjust(&mut sel);
                 self.select(change.range);
                 self.replace(&change.prefix);
             }
             self.select(sel);
+            if op == "plain" {
+                self.paragraph_height(BODY);
+            }
         });
         Ok(())
+    }
+
+    fn paragraph_height(self, height: i32) {
+        let sel = self.selection();
+        let span = selected_lines(&self.text(), &sel);
+        if span != sel {
+            self.select(span.clone());
+        }
+        self.apply(
+            re::SCF_SELECTION,
+            re::CHARFORMATW {
+                dwMask: re::CFM_SIZE,
+                yHeight: height,
+                ..Default::default()
+            },
+        );
+        if span != sel {
+            self.select(sel);
+        }
+    }
+
+    fn regular(self, height: i32) {
+        self.apply(
+            re::SCF_SELECTION,
+            re::CHARFORMATW {
+                dwMask: re::CFM_SIZE | inline_mask(),
+                yHeight: height,
+                ..Default::default()
+            },
+        );
+    }
+
+    // Prefix removal and the command form one native undo/redo step.
+    fn group(self, trigger: Option<Range<usize>>, change: impl FnOnce()) {
+        let group = self
+            .document()
+            .filter(|doc| unsafe { doc.BeginEditCollection() }.is_ok());
+        if let Some(range) = trigger {
+            self.select(range);
+            self.replace("");
+        }
+        change();
+        if let Some(doc) = group {
+            let _ = unsafe { doc.EndEditCollection() };
+        }
     }
 
     pub(super) fn enter(self, ctrl: bool) -> bool {

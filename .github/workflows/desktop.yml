@@ -44,7 +44,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           rustup target add aarch64-apple-darwin
-          bash src/scripts/Build-Mac.sh --universal
+          # The third-party dictionary is for local builds only.
+          bash src/scripts/Build-Mac.sh --universal --lite
           cargo test --manifest-path src/Cargo.toml --locked --release --workspace
       - name: Create and verify disk image
         if: runner.os == 'macOS'
@@ -58,7 +59,7 @@ jobs:
           hdiutil verify "$dmg"
       - name: Build and test Windows
         if: runner.os == 'Windows'
-        run: ./src/scripts/Build-Windows.ps1
+        run: ./src/scripts/Build-Windows.ps1 -Lite
       - name: Build and verify installer and portable ZIP
         if: runner.os == 'Windows'
         run: |

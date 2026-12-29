@@ -8,6 +8,7 @@ import { Translation, TranslationBar, TranslationBody } from "translation.slint"
 import { Chat, ChatBar, ChatBody } from "chat.slint";
 import { Preview, PreviewPane, PreviewButton } from "preview.slint";
 import { Connection } from "connection.slint";
+import { PromptEditor } from "prompt-editor.slint";
 import { NoteBar, WebAction, NoteTitle } from "tools.slint";
 import { ContextMenu, MenuItem, DialogSurface, DialogFooter } from "v2.slint";
 export { Entry, OptionRow, MenuItem }
@@ -188,6 +189,8 @@ export component App inherits Window {
     in property <bool> has-lines;
     in property <bool> blank;
     in property <string> connection;
+    in-out property <string> prompt-text;
+    in property <string> default-prompt;
     private property <string> pending-confirmation;
     in property <string> url;
     in property <string> model-name;
@@ -338,10 +341,10 @@ export component App inherits Window {
                 clicked => {if !self.moved-far {root.command("browse");}}
             }
         }
-        if root.noting : NoteTitle {
+        if root.noting && !root.blank : NoteTitle {
             x: 61px; width: cmd.x + cmd.width - self.x; height: parent.height;
-            caption:root.blank ? "复制全文" : root.note-pin-input ? "置顶" : "追加";
-            copy-all => {if root.blank {root.action("format","copy");}else{root.command("note-append");}}
+            caption: root.note-pin-input ? "置顶" : "追加";
+            append => {root.command("note-append");}
         }
         if root.pin-writing : Rectangle {
             x: cmd.x - 87px; width: 80px; height: 28px; border-radius: 7px; background: Palette.light;
@@ -482,7 +485,7 @@ export component App inherits Window {
             choose=>{root.command("note-detach");}
         }
         if root.noting : NoteBar {
-            x: 13px; width: 284px; active: root.note-active; pinned: root.note-pinned; reminded: root.note-reminded;
+            x: 13px; width: 62px; pinned: root.note-pinned; reminded: root.note-reminded;
             format(op)=>{root.action("format",op);}
         }
         if !root.home && !root.language && !root.search-menu : IconButton {
@@ -716,7 +719,16 @@ export component App inherits Window {
         title: root.detail-title; rows: root.detail-rows; selected: root.detail-selected; error: root.detail-error;
         choose(id)=>{root.action("detail",id);}
     }
-    if root.connection != "" : Connection {
+    if root.connection == "translation-prompt" || root.connection == "chat-prompt" : PromptEditor {
+        chat: root.connection == "chat-prompt";
+        value <=> root.prompt-text;
+        default-value: root.default-prompt;
+        error: root.config-error;
+        edited => { root.action("edit-prompt", ""); }
+        save => { root.action("save-prompt", ""); }
+        cancel => { root.command("cancel-service"); }
+    }
+    if root.connection == "cloud" || root.connection == "model" : Connection {
         confirmation <=> root.pending-confirmation;
         active-model: root.active-model; verified: root.service-verified;
         saved: root.saved-key; choices: root.services; chosen: root.service; needs-key: root.needs-key;

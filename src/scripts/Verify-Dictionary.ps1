@@ -113,6 +113,10 @@ function Get-DictionaryPanel([string]$Stage) {
             if ([WindowProbe]::Matches($app,$p,'home')) { return $p }
             continue
         }
+        if ($Stage -eq 'apps') {
+            if ([WindowProbe]::Matches($app,$p,'blank')) { return $p }
+            continue
+        }
         if ($Stage -in 'empty','word','scrolled','detail') {
             $x = if ($Stage -eq 'detail') { 74 } else { 30 }
             if ((Get-DictionaryPixel $p $x 90) -ne $underline) { continue }
@@ -244,6 +248,7 @@ foreach ($color in 'light','dark') {
         Start-Sleep -Milliseconds 650
         $anchor = Get-DictionaryPanel 'home'
         Send-DictionaryControl 'home' 'tab'
+        Send-DictionaryControl 'apps' 'tab'
         Save-DictionaryPanel '01-empty' 'empty'
         Send-DictionaryWord 'Light'
         Save-DictionaryPanel '02-light' 'word'
