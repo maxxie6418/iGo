@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           - platform: macOS-universal
-            runner: macos-26-intel
+            runner: macos-26
           - platform: Windows-x64
             runner: windows-2025
     env:
@@ -43,7 +43,7 @@ jobs:
       - name: Build and test macOS
         if: runner.os == 'macOS'
         run: |
-          rustup target add aarch64-apple-darwin
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
           # The third-party dictionary is for local builds only.
           bash src/scripts/Build-Mac.sh --universal --lite
           python3 src/scripts/release.py build --dir releases/ci-mac

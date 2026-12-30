@@ -336,7 +336,7 @@ mod tests {
     use super::*;
     #[test]
     fn bad_block_is_local_and_cancel_preserves_manifest() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in(crate::storage::test_base()).unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let path = base.join("files.bin");
         let roots = ["a", "b"].map(|name| {

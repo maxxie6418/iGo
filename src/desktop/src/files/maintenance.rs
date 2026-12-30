@@ -306,7 +306,7 @@ fn only_offline_gaps_past_the_daily_limit_are_eligible() {
 
 #[test]
 fn survey_waits_for_disk_and_publishes_only_finished_rows() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(crate::storage::test_base()).unwrap();
     let root = files::normalize(tmp.path()).unwrap();
     let inner = root.join("inner");
     let blocked = root.join("excluded");

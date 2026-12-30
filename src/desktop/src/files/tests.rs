@@ -172,7 +172,9 @@ fn manual_refresh_retries_missing_known_folders_without_changing_query() {
     );
     worker.query(1, "report".into(), false);
     let unavailable = || {
-        let view = wait(&rx, 1, |u| !u.busy);
+        // A watcher can publish the previous roots between wait_cache and F5.
+        // Wait for the resolver's empty scope, then verify its error and hints.
+        let view = wait(&rx, 1, |u| !u.busy && u.roots.is_empty());
         assert!(view.unavailable && view.status.contains("F5"));
         assert!(view.roots.is_empty() && view.hits.is_empty());
     };
