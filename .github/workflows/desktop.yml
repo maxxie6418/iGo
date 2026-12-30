@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           - platform: macOS-universal
-            runner: macos-26
+            runner: macos-26-intel
           - platform: Windows-x64
             runner: windows-2025
     env:
@@ -45,8 +45,8 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           # The third-party dictionary is for local builds only.
-          bash src/scripts/Build-Mac.sh --universal --lite
           python3 src/scripts/release.py build --dir releases/ci-mac
+          bash src/scripts/Build-Mac.sh --universal --lite
           mkdir -p dist
           cp releases/ci-mac/*.zip releases/ci-mac/macos.json dist/
       - name: Create and verify disk image
