@@ -61,6 +61,17 @@ class ReleaseTests(unittest.TestCase):
             (self.dest / (platform + ".json")).write_bytes(r.encode(receipt))
         self.manifest = r.collect(self.dest, self.context)
 
+    def test_explicit_windows_only(self):
+        (self.dest / "macos.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            r.collect(self.dest, self.context)
+        manifest = r.collect(self.dest, self.context, windows_only=True)
+        self.assertEqual([a["name"] for a in manifest["assets"]], r.package_names("1.2.3")["windows"])
+        r.sign(self.dest, manifest)
+        r.release(self.gh, self.dest, manifest, "Windows")
+        r.release(self.gh, self.dest, manifest, None, publish=True)
+        self.assertEqual(len(self.gh.uploads), 4)
+
     def test_draft_retry_publish_and_channels(self):
         for version in ("1.2.3", "1.3.0-dev.2"):
             self.context["version"] = version

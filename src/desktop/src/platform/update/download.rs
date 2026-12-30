@@ -26,7 +26,7 @@ struct Manifest {
     product: String,
     commit: String,
     version: String,
-    assets: [Asset; 3],
+    assets: Vec<Asset>,
 }
 
 #[derive(Deserialize)]
@@ -68,7 +68,8 @@ fn authenticate(
     let signature = Signature::from_slice(signature).map_err(|_| INVALID)?;
     key.verify_strict(data, &signature).map_err(|_| INVALID)?;
     let manifest: Manifest = serde_json::from_slice(data).map_err(|_| INVALID)?;
-    if manifest.schema != 1
+    if !(2..=3).contains(&manifest.assets.len())
+        || manifest.schema != 1
         || manifest.product != "maxxie6418/iGo"
         || manifest.version != version
         || manifest.commit.len() != 40
@@ -218,6 +219,14 @@ mod tests {
             "schema": 1, "product": "maxxie6418/iGo", "version": version, "commit": "a".repeat(40),
             "assets": assets
         });
+        let mut windows = manifest.clone();
+        windows["assets"].as_array_mut().unwrap().pop();
+        let pair = serde_json::to_vec(&windows).unwrap();
+        let signed = key.sign(&pair).to_bytes();
+        assert_eq!(
+            authenticate(&pair, &signed, &public, version, &name).is_ok(),
+            cfg!(windows)
+        );
         let mut raw = serde_json::to_vec_pretty(&manifest).unwrap();
         let sig = key.sign(&raw).to_bytes();
         assert!(authenticate(&raw, &sig, &public, version, &name).is_ok());

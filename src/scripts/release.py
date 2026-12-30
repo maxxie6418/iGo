@@ -148,10 +148,12 @@ def build(dest, context):
     print(f"已生成 {platform} 包与本地构建记录 {receipt}")
 
 
-def collect(dest, context):
+def collect(dest, context, *, windows_only=False):
     require(not context["rehearsal"], "拒绝发布演练包")
     assets = []
     for platform, names in package_names(context["version"]).items():
+        if windows_only and platform != "windows":
+            continue
         receipt = json.loads((dest / (platform + ".json")).read_bytes())
         actual = [info(dest / name) for name in names]
         require(receipt == dict(context, assets=actual), f"{platform} 包与源码、密钥或校验记录不符")
@@ -272,6 +274,8 @@ def main():
         sub.add_argument("--dir", type=Path, help="双端产物汇总目录")
         if name == "build":
             sub.add_argument("--rehearse", action="store_true", help="本机演练，产物不能发布")
+        if name != "build":
+            sub.add_argument("--windows-only", action="store_true", help="仅发布 Windows 安装版与便携版")
         if name == "draft":
             sub.add_argument("--notes", type=Path, help="新建草稿时的 UTF-8 Markdown 发布说明")
         if name == "publish":
@@ -285,14 +289,14 @@ def main():
     dest = (args.dir or ROOT / (".tmp" if rehearsal else "releases") / tag).resolve()
     if args.command == "build":
         return build(dest, context)
-    manifest = collect(dest, context)
+    manifest = collect(dest, context, windows_only=args.windows_only)
     if args.command == "draft":
         sign(dest, manifest)
         notes = args.notes.read_text("utf-8-sig") if args.notes else None
         return release(GitHub(), dest, manifest, notes)
     require((dest / MANIFEST).read_bytes() == encode(manifest), "本地清单与构建记录不符")
     verify_signature(dest)
-    print(f"已验证 {tag} 和全部平台附件，提交 {context['commit']}")
+    print(f"已验证 {tag} 和清单中的全部附件，提交 {context['commit']}")
     if args.command == "publish":
         require(args.tag == tag, f"请核对当前构建版本 {tag}")
         release(GitHub(), dest, manifest, None, publish=True)
