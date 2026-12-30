@@ -45,23 +45,34 @@ impl Digest {
 
 impl Index {
     pub fn write_to<W: Write>(&self, writer: W) -> io::Result<()> {
-        check(self.len() <= MAX_ROWS && self.allocated_bytes() <= MAX_BYTES)?;
+        Self::write_parts(&[self], writer)
+    }
+
+    /// Encode a sharded root in the same format as a single index.
+    pub fn write_parts<W: Write>(parts: &[&Index], writer: W) -> io::Result<()> {
+        let count: usize = parts.iter().map(|p| p.len()).sum();
+        let allocated: usize = parts.iter().map(|p| p.allocated_bytes()).sum();
+        check(count <= MAX_ROWS && allocated <= MAX_BYTES)?;
         let mut w = BufWriter::with_capacity(64 * 1024, writer);
         let mut hash = Digest::new();
         w.write_all(MAGIC)?;
-        hash.send(&mut w, &(self.len() as u32).to_le_bytes())?;
-        let mut start = 0;
-        for group in &self.groups {
-            hash.send(&mut w, &group.end.to_le_bytes())?;
-            hash.send(&mut w, &(group.parent.len() as u32).to_le_bytes())?;
-            hash.send(&mut w, group.parent.as_bytes())?;
-            for i in start..group.end as usize {
-                let name = self.name(i);
-                let meta = (name.len() as u16) << 1 | u16::from(self.is_dir(i));
-                hash.send(&mut w, &meta.to_le_bytes())?;
-                hash.send(&mut w, name.as_bytes())?;
+        hash.send(&mut w, &(count as u32).to_le_bytes())?;
+        let mut base = 0u32;
+        for part in parts {
+            let mut start = 0;
+            for group in &part.groups {
+                hash.send(&mut w, &(base + group.end).to_le_bytes())?;
+                hash.send(&mut w, &(group.parent.len() as u32).to_le_bytes())?;
+                hash.send(&mut w, group.parent.as_bytes())?;
+                for i in start..group.end as usize {
+                    let name = part.name(i);
+                    let meta = (name.len() as u16) << 1 | u16::from(part.is_dir(i));
+                    hash.send(&mut w, &meta.to_le_bytes())?;
+                    hash.send(&mut w, name.as_bytes())?;
+                }
+                start = group.end as usize;
             }
-            start = group.end as usize;
+            base += part.len() as u32;
         }
         w.write_all(&hash.0.to_le_bytes())?;
         w.flush()
@@ -70,6 +81,16 @@ impl Index {
     /// Reads one bounded, standalone snapshot. For a container of several
     /// indexes, pass a reader limited to this record's exact byte count.
     pub fn read_from<R: Read>(reader: R) -> io::Result<Self> {
+        Ok(Self::read_parts(reader, MAX_ROWS)?
+            .pop()
+            .unwrap_or_default())
+    }
+
+    pub fn read_parts<R: Read>(reader: R, rows: usize) -> io::Result<Vec<Self>> {
+        check(rows >= 1024)?;
+        let mut parts = Vec::new();
+        let mut base = 0;
+        let mut allocated = 0;
         // Bound encoded input as well as decoded columns. A malformed stream
         // could repeat the same long parent run without growing the index.
         let mut r = BufReader::with_capacity(64 * 1024, reader.take(MAX_BYTES as u64 + 1));
@@ -84,14 +105,14 @@ impl Index {
         let mut db = Self::default();
         let mut parent = Vec::new();
         let mut name = [0u8; MAX_LEAF];
-        while db.len() < count {
+        while base + db.len() < count {
             let end = hash.number(&mut r)?;
             let size = hash.number(&mut r)?;
-            check(end > db.len() && end <= count && (1..=MAX_PARENT).contains(&size))?;
+            check(end > base + db.len() && end <= count && (1..=MAX_PARENT).contains(&size))?;
             parent.resize(size, 0);
             hash.receive(&mut r, &mut parent)?;
             let path = Path::new(std::str::from_utf8(&parent).map_err(|_| invalid())?);
-            for row in db.len()..end {
+            for row in base + db.len()..end {
                 let mut b = [0; 2];
                 hash.receive(&mut r, &mut b)?;
                 let meta = u16::from_le_bytes(b);
@@ -103,13 +124,23 @@ impl Index {
                     std::str::from_utf8(&name[..len]).map_err(|_| invalid())?,
                     meta & 1 != 0,
                 );
-                check(db.len() == row + 1 && db.allocated_bytes() <= MAX_BYTES)?;
+                check(base + db.len() == row + 1 && allocated + db.allocated_bytes() <= MAX_BYTES)?;
+                if db.len() == rows {
+                    db.compact();
+                    allocated += db.allocated_bytes();
+                    base += db.len();
+                    parts.push(std::mem::take(&mut db));
+                }
             }
         }
         r.read_exact(&mut b)?;
         check(
             hash.0 == u64::from_le_bytes(b) && r.read(&mut b[..1])? == 0 && r.get_ref().limit() > 0,
         )?;
-        Ok(db)
+        if !db.is_empty() {
+            db.compact();
+            parts.push(db);
+        }
+        Ok(parts)
     }
 }

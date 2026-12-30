@@ -4,7 +4,7 @@ use super::State;
 use crate::{App, OptionRow, storage::Interaction};
 use slint::platform::Key;
 
-const LABELS: [&str; 13] = [
+const LABELS: [&str; 14] = [
     "打开设置",
     "刷新当前搜索",
     "切换模式",
@@ -18,9 +18,12 @@ const LABELS: [&str; 13] = [
     "翻译前缀",
     "AI 对话前缀",
     "置顶便签前缀",
+    "便签前缀",
 ];
 const GLOBAL: usize = 7;
 const PREFIX: usize = 8;
+const CHAT_PREFIX: usize = PREFIX + 3;
+const NOTE_PREFIX: usize = PREFIX + 5;
 
 pub(super) fn chord(ch: char, ctrl: bool, shift: bool, alt: bool) -> Option<String> {
     let mut name = String::new();
@@ -84,16 +87,37 @@ fn valid_prefixes(values: &[String; 5]) -> bool {
     })
 }
 impl State {
+    fn default_note_prefix(&self) -> &'static str {
+        ["@", "?", "~", "%", "&", "^", ";"]
+            .into_iter()
+            .find(|token| {
+                !self
+                    .v2
+                    .prefixes
+                    .iter()
+                    .enumerate()
+                    .any(|(i, p)| (i != 3 || self.chat_available) && p.as_str() == *token)
+            })
+            .unwrap_or("@")
+    }
+    pub(super) fn note_prefix(&self) -> &str {
+        self.v2
+            .note_prefix
+            .as_deref()
+            .unwrap_or_else(|| self.default_note_prefix())
+    }
     fn binding_value(&self, i: usize) -> &str {
         match i {
             GLOBAL => self.v2.hotkey.as_deref().unwrap_or(&self.prefs.shortcut),
+            NOTE_PREFIX => self.note_prefix(),
             PREFIX.. => &self.v2.prefixes[i - PREFIX],
             _ => &self.v2.keys[i],
         }
     }
     pub(super) fn shortcut_settings(&self) -> Vec<OptionRow> {
-        [7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12]
+        [7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 13, 12]
             .into_iter()
+            .filter(|i| *i != CHAT_PREFIX || self.chat_available)
             .map(|i| OptionRow {
                 id: format!("key-{i}").into(),
                 label: LABELS[i].into(),
@@ -107,7 +131,7 @@ impl State {
         let Some(i) = key
             .strip_prefix("key-")
             .and_then(|s| s.parse::<usize>().ok())
-            .filter(|i| *i < LABELS.len())
+            .filter(|i| *i < LABELS.len() && (*i != CHAT_PREFIX || self.chat_available))
         else {
             return;
         };
@@ -123,8 +147,26 @@ impl State {
             if i == PREFIX && next.prefixes[1] == next.prefixes[0].repeat(2) {
                 next.prefixes[1] = name.repeat(2);
             }
-            next.prefixes[i - PREFIX] = name.to_owned();
-            if !valid_prefixes(&next.prefixes) {
+            if i == NOTE_PREFIX {
+                next.note_prefix = Some(name.to_owned());
+            } else {
+                next.prefixes[i - PREFIX] = name.to_owned();
+            }
+            let note = next
+                .note_prefix
+                .as_deref()
+                .unwrap_or_else(|| self.note_prefix());
+            let mut checked = next.prefixes.clone();
+            if !self.chat_available {
+                checked[3] = note.to_owned();
+            }
+            if !valid_prefixes(&checked)
+                || (self.chat_available
+                    && (checked.iter().any(|p| p == note)
+                        || note.len() != 1
+                        || !note.as_bytes()[0].is_ascii_punctuation()
+                        || (checked[0] == "/" && note == "\\")))
+            {
                 return Err("前缀重复或不是单个标点".into());
             }
         } else {
@@ -153,6 +195,7 @@ impl State {
                         | "Ctrl+I"
                         | "Ctrl+V"
                         | "Ctrl+Enter"
+                        | "Ctrl+Shift+Enter"
                         | "Alt+F4"
                         | "Shift+F10"
                 )
@@ -185,6 +228,7 @@ impl State {
             let value = match i {
                 GLOBAL => crate::platform::window::shortcut_names()[0].to_string(),
                 9 => self.v2.prefixes[0].repeat(2),
+                NOTE_PREFIX => self.default_note_prefix().to_owned(),
                 PREFIX.. => base.prefixes[i - PREFIX].clone(),
                 _ => base.keys[i].clone(),
             };

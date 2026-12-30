@@ -127,7 +127,7 @@ impl State {
         }
     }
     pub(in crate::presentation) fn chat_action(&mut self, ui: &App, action: &str) {
-        if self.page != Page::Chat || !self.prefs.tools.chat {
+        if self.page != Page::Chat || !self.enabled(Page::Chat) {
             return;
         }
         match action {
@@ -190,7 +190,7 @@ impl State {
                     self.replace_input(ui, "");
                 }
                 let (id, cancel) = self.language.begin();
-                let post = self.jobs.language();
+                let mut post = self.jobs.language();
                 thread::spawn(move || {
                     let messages = messages
                         .iter()

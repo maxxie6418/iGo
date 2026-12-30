@@ -16,6 +16,63 @@ fn found(index: &Index, q: &str, folder: bool) -> Matches {
 }
 
 #[test]
+fn categories_apply_before_truncation_and_survive_snapshot_rebuilds() {
+    let mut db = Index::default();
+    let root = Path::new(ROOT);
+    for i in 0..140 {
+        db.add(root, &format!("采购合同-{i:03}.bin"), false);
+    }
+    for (name, directory) in [
+        ("采购合同.PDF", true),
+        ("采购合同-签署.pdf", false),
+        ("采购合同-补充.DOCX", false),
+        ("采购合同-截图.HEIC", false),
+        ("采购合同-记录.md", false),
+        ("采购合同-附件.TAR.GZ", false),
+    ] {
+        db.add(root, name, directory);
+    }
+    let mut bytes = Vec::new();
+    db.write_to(&mut bytes).unwrap();
+    let restored = Index::read_from(&bytes[..]).unwrap();
+    for index in [&db, &restored] {
+        for (kind, expected) in [
+            (FileScope::Folders, "采购合同.PDF"),
+            (FileScope::Pdf, "采购合同-签署.pdf"),
+            (FileScope::Documents, "采购合同-补充.DOCX"),
+            (FileScope::Images, "采购合同-截图.HEIC"),
+            (FileScope::Text, "采购合同-记录.md"),
+            (FileScope::Archives, "采购合同-附件.TAR.GZ"),
+        ] {
+            let hits =
+                Index::search_verified([index], "cght", kind, 1, || false, |_| true).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].path, root.join(expected));
+        }
+        let hits = Index::search_verified([index], ".pdf", FileScope::Text, 60, || false, |_| true)
+            .unwrap();
+        assert!(hits.is_empty());
+    }
+}
+
+#[test]
+fn matching_spans_are_bound_to_original_characters_including_phrase_readings() {
+    for (name, term, expected) in [
+        ("📎实验室_采购合同_2026", "cght", "采购合同"),
+        ("采购合同", "aigou", "采购"),
+        ("重要_重庆文件", "cqwj", "重庆文件"),
+        ("２０２６－合同", "2026", "２０２６"),
+        ("Visual Studio Code", "studio co", "Studio Co"),
+        ("采 购-合同", "cght", "采 购-合同"),
+    ] {
+        assert_eq!(&name[match_span(name, term, true).unwrap()], expected);
+    }
+    assert_eq!(match_span("采购合同", "cght", false), None);
+    assert_eq!(match_span("采购合同", " ", true), None);
+    assert_eq!(match_span("采购合同", "unrelated", true), None);
+}
+
+#[test]
 fn fold_preserves_ascii_and_mixed_input_rules() {
     let ascii: String = (0..=127).map(char::from).collect();
     let expected: String = ascii
@@ -370,18 +427,22 @@ fn snapshot_rejects_corruption_and_preserves_stream_boundaries() {
 
 // Synthetic names only. Never enumerate user files for the scale benchmark.
 fn corpus(n: usize) -> Index {
+    shaped_corpus(n, 128, false)
+}
+
+fn shaped_corpus(n: usize, group_size: usize, deep: bool) -> Index {
     let mut db = Index::default();
     let mut name = String::new();
     let system = std::env::var("SystemRoot").unwrap_or_else(|_| ROOT.into());
-    for group in 0..n.div_ceil(128) {
+    for group in 0..n.div_ceil(group_size) {
         let low = matches!(group % 10, 1 | 5 | 8);
         let parent = if low {
             Path::new(&system).join("WinSxS")
         } else {
             Path::new(ROOT).join("项目")
         }
-        .join(format!("{group:05}"));
-        for i in group * 128..n.min((group + 1) * 128) {
+        .join(if deep { format!("projects/long_directory_name/workspace/assets/generated/levels/region_23/{group:07}") } else {format!("{group:05}")});
+        for i in group * group_size..n.min((group + 1) * group_size) {
             let seed = i.wrapping_mul(2654435761) & 0xffff_ffff;
             let title = if low {
                 if seed % 100 < 2 {
@@ -453,6 +514,141 @@ fn candidate_bitmaps_match_full_scan_across_group_and_block_edges() {
             assert_eq!(actual.count, expected.count, "{text}");
             assert_eq!(actual.alternatives, expected.alternatives, "{text}");
             assert_eq!(actual.hits, expected.hits, "{text}");
+        }
+    }
+}
+
+#[test]
+fn parallel_query_keeps_rank_and_refills_after_rejected_candidates() {
+    let mut bytes = Vec::new();
+    corpus(260_000).write_to(&mut bytes).unwrap();
+    let indexes = Index::read_parts(&bytes[..], 16_384).unwrap();
+    for (query, scope) in [
+        ("报告", FileScope::All),
+        ("bg", FileScope::Pdf),
+        ("d", FileScope::All),
+        ("ri", FileScope::Folders),
+        (".pdf", FileScope::All),
+        (".txt", FileScope::Text),
+        (".exe", FileScope::Pdf),
+    ] {
+        let mut a = 0;
+        let mut b = 0;
+        let serial = Index::search_verified(
+            &indexes,
+            query,
+            scope,
+            60,
+            || false,
+            |_| {
+                a += 1;
+                a > 80
+            },
+        )
+        .unwrap();
+        let ranked = Index::search_segments(
+            &indexes,
+            query,
+            scope,
+            60,
+            || false,
+            |_| {
+                b += 1;
+                b > 80
+            },
+        )
+        .unwrap();
+        assert_eq!(serial, ranked);
+        assert_eq!(a, b);
+    }
+    assert!(
+        Index::search_segments(&indexes, "bg", FileScope::All, 60, || true, |_| true).is_none()
+    );
+}
+
+#[test]
+fn shared_parent_keys_keep_full_paths_and_boundary_matches() {
+    let mut db = Index::default();
+    let base = Path::new(ROOT).join("LONG directory").join("项目库");
+    for leaf in ["企划", "原画", "剪辑"] {
+        db.add(&base.join(leaf), "阶段报告.pdf", false);
+    }
+    assert_eq!(db.prefixes.len(), 1);
+    for term in [
+        "项目库/原画/报告",
+        "LONGdirectory/项目库/原画/bg",
+        "项目库 原画 .pdf",
+        "原画 报告",
+    ] {
+        let hit = found(&db, term, false);
+        assert_eq!(hit.count, 1, "{term}");
+        assert_eq!(hit.hits[0].path, base.join("原画").join("阶段报告.pdf"));
+    }
+    assert_eq!(found(&db, "项目库", false).count, 3);
+    assert_eq!(found(&db, "目库原画", false).count, 0);
+}
+
+#[test]
+fn segmented_snapshots_preserve_order_across_parent_and_block_boundaries() {
+    let db = corpus(3457);
+    let mut bytes = vec![];
+    db.write_to(&mut bytes).unwrap();
+    let segments = Index::read_parts(&bytes[..], 1025).unwrap();
+    assert_eq!(segments.len(), 4);
+    let mut merged = vec![];
+    Index::write_parts(&segments.iter().collect::<Vec<_>>(), &mut merged).unwrap();
+    let restored = Index::read_from(&merged[..]).unwrap();
+    assert!(db.same_rows(&restored));
+    assert!(!db.same_rows(&segments[0]));
+    let mut file = Index::default();
+    let mut dir = Index::default();
+    file.add(Path::new(ROOT), "sample", false);
+    dir.add(Path::new(ROOT), "sample", true);
+    assert!(!file.same_rows(&dir));
+    for word in ["报告", "bg", ".docx", "0", "d"] {
+        let original = found(&db, word, false);
+        let current = Index::search_many(&segments, word, false, 60, || false).unwrap();
+        assert_eq!(original.count, current.count);
+        assert_eq!(original.hits, current.hits);
+        assert_eq!(original.hits, found(&restored, word, false).hits);
+    }
+}
+
+#[test]
+#[ignore = "Manual release measurement with 6.1 million simulated rows"]
+fn measure_local_scale() {
+    for (size, deep) in [(128, false), (8, false), (8, true)] {
+        let count = 6_116_077;
+        let db = shaped_corpus(count, size, deep);
+        let mut bytes = Vec::new();
+        db.write_to(&mut bytes).unwrap();
+        drop(db);
+        let start = Instant::now();
+        let parts = Index::read_parts(&bytes[..], 16_384).unwrap();
+        let allocated = parts.iter().map(Index::allocated_bytes).sum::<usize>();
+        assert_eq!(parts.iter().map(Index::len).sum::<usize>(), count);
+        println!(
+            "n={count} group={size} deep={deep} columns={allocated} encoded={} restore_ms={}",
+            bytes.len(),
+            start.elapsed().as_millis()
+        );
+        drop(bytes);
+        for word in ["报告", "bg", "baogao", "d", "zzzz"] {
+            let check = Index::search_many(&parts, word, false, 60, || false).unwrap();
+            let mut times = [0; 20];
+            for elapsed in &mut times {
+                let start = Instant::now();
+                let hits =
+                    Index::search_segments(&parts, word, FileScope::All, 60, || false, |_| true)
+                        .unwrap();
+                *elapsed = start.elapsed().as_micros();
+                assert_eq!(hits, check.hits);
+            }
+            times.sort_unstable();
+            println!(
+                "{word} hits={} p50_us={} p95_us={}",
+                check.count, times[9], times[18]
+            );
         }
     }
 }

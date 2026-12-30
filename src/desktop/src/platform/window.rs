@@ -9,7 +9,8 @@ mod resident;
 mod saturation;
 pub use endpoint::Endpoint;
 pub use frost::{apply_frost, frost_unavailable_reason, popup_frost};
-pub(crate) use icons::{WindowIcons, watch_desk_icon};
+pub(crate) use icons::WindowIcons;
+pub(crate) use login::installed_command;
 pub use login::{login_enabled, set_login_enabled};
 pub use resident::{Resident, shortcut_names};
 
@@ -47,6 +48,13 @@ const MIN_HEIGHT: f32 = 60.;
 // A constant reference height keeps the anchor independent of the active pane.
 const ANCHOR_HEIGHT: f32 = 340.;
 
+const DESK_FRAME: usize = 1;
+
+fn desk_ex_style(style: u32) -> u32 {
+    // Remain activatable for RichEdit and IME, including when the launcher hides.
+    (style | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW
+}
+
 // Preserve Winit's activation events while telling Win32
 // not to paint a caption into an undecorated client surface.
 unsafe extern "system" fn client_frame(
@@ -55,10 +63,14 @@ unsafe extern "system" fn client_frame(
     wp: usize,
     lp: isize,
     id: usize,
-    _: usize,
+    frame: usize,
 ) -> isize {
     unsafe {
         match msg {
+            WM_STYLECHANGING if frame == DESK_FRAME && wp as i32 == GWL_EXSTYLE && lp != 0 => {
+                let style = &mut *(lp as *mut STYLESTRUCT);
+                style.styleNew = desk_ex_style(style.styleNew);
+            }
             WM_STYLECHANGING if wp as i32 == GWL_STYLE && lp != 0 => {
                 // Winit re-applies its window style when always-on-top changes.
                 let style = &mut *(lp as *mut STYLESTRUCT);
@@ -76,7 +88,7 @@ unsafe extern "system" fn client_frame(
     }
 }
 
-fn handle(ui: &App) -> Option<HWND> {
+pub(super) fn handle(ui: &App) -> Option<HWND> {
     host_handle(ui.window())
 }
 
@@ -90,13 +102,33 @@ pub fn desk_area(host: &slint::Window) -> [i32; 4] {
     let r = monitor_area(monitor);
     [r.left, r.top, r.right, r.bottom]
 }
-fn desk_frame(host: &slint::Window) {
-    let Some(hwnd) = host_handle(host) else {
-        return;
-    };
+pub(crate) fn watch_desk(host: &slint::Window) {
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+    // The native window can be created after show(). Install the subclass once
+    // per HWND, including a replacement after a renderer restart.
+    let mut current = None;
+    host.on_winit_window_event(move |window, event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            current = None;
+        } else if let Some(hwnd) = host_handle(window)
+            && current != Some(hwnd)
+            && desk_frame(hwnd)
+        {
+            current = Some(hwnd);
+        }
+        EventResult::Propagate
+    });
+}
+
+fn desk_frame(hwnd: HWND) -> bool {
     // SAFETY: the desk HWND and subclass live on this UI thread.
     unsafe {
-        SetWindowSubclass(hwnd, Some(client_frame), 1, 0);
+        let installed = SetWindowSubclass(hwnd, Some(client_frame), 1, DESK_FRAME) != 0;
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let desired = desk_ex_style(ex_style);
+        if ex_style != desired {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, desired as i32);
+        }
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
         if style & (WS_CAPTION | WS_THICKFRAME) != 0 {
             SetWindowLongW(
@@ -104,6 +136,8 @@ fn desk_frame(host: &slint::Window) {
                 GWL_STYLE,
                 ((style & !(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX)) | WS_POPUP) as i32,
             );
+        }
+        if ex_style != desired || style & (WS_CAPTION | WS_THICKFRAME) != 0 {
             SetWindowPos(
                 hwnd,
                 null_mut(),
@@ -114,6 +148,7 @@ fn desk_frame(host: &slint::Window) {
                 SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
             );
         }
+        installed
     }
 }
 pub fn focus_desk(host: &slint::Window) {
@@ -136,7 +171,10 @@ fn host_handle(host: &slint::Window) -> Option<HWND> {
 }
 
 pub fn choose_folder(ui: &App) -> Result<Option<std::path::PathBuf>, String> {
-    let hwnd = handle(ui).ok_or("无法获取窗口")?;
+    choose_from(ui.window())
+}
+pub fn choose_from(host: &slint::Window) -> Result<Option<std::path::PathBuf>, String> {
+    let hwnd = host_handle(host).ok_or("无法获取窗口")?;
     super::files::choose(hwnd as isize)
 }
 
@@ -583,6 +621,16 @@ pub fn focus(ui: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desk_is_an_activatable_tool_window_even_after_topmost_changes() {
+        for flags in [WS_EX_ACCEPTFILES, WS_EX_ACCEPTFILES | WS_EX_TOPMOST] {
+            let style = desk_ex_style(flags | WS_EX_APPWINDOW);
+            assert_eq!(style, flags | WS_EX_TOOLWINDOW);
+            assert_eq!(style & WS_EX_NOACTIVATE, 0);
+            assert_eq!(desk_ex_style(style), style);
+        }
+    }
 
     #[test]
     fn mixed_dpi_drag_keeps_the_logical_grip_under_the_pointer() {

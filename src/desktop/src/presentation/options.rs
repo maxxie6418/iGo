@@ -1,5 +1,5 @@
 use super::{Page, State};
-use crate::{App, OptionRow, Palette, platform::update::Outcome, storage::Tools};
+use crate::{App, OptionRow, Palette, storage::Tools};
 use slint::{ComponentHandle, Model, ModelRc, VecModel, platform::Key};
 
 // Options retain their real row indices. The preceding controls use negative
@@ -8,27 +8,6 @@ const UNFOCUSED: i32 = -1;
 const BACK: i32 = -2;
 const CATEGORY: i32 = -3;
 const CATEGORIES: i32 = 5;
-
-#[derive(Default)]
-pub(super) enum UpdateCheck {
-    #[default]
-    Idle,
-    Checking,
-    Done(Outcome),
-}
-
-impl UpdateCheck {
-    fn message(&self) -> &'static str {
-        match self {
-            Self::Idle => concat!("当前 v", env!("CARGO_PKG_VERSION")),
-            Self::Checking => "正在检查…",
-            Self::Done(Outcome::Empty) => "暂无发布版本",
-            Self::Done(Outcome::Current) => "暂无新版本",
-            Self::Done(Outcome::Available(_)) => "发现新版本",
-            Self::Done(Outcome::Failed) => "检查失败，点击重试",
-        }
-    }
-}
 
 fn next_focus(current: i32, rows: i32, tab: bool, reverse: bool) -> i32 {
     let controls = CATEGORIES + 1;
@@ -136,9 +115,8 @@ impl State {
         true
     }
 
-    pub fn settings_rows(&self, ui: &App) {
+    pub(super) fn options_for(&self, category: i32, q: &str) -> Vec<OptionRow> {
         let p = &self.prefs;
-        let q = ui.get_query().trim().to_lowercase();
         let mut rows = vec![];
         if self.writes.pending_retry() {
             rows.push(choice("retry-save", "更改未保存", "重试保存"));
@@ -150,13 +128,13 @@ impl State {
             "模式与工具",
             "服务连接",
         ];
-        let include = |i| self.category == i || !q.is_empty();
+        let include = |i| category == i || !q.is_empty();
         let mut push = |category: usize, mut row: OptionRow, keywords: &str| {
             if !q.is_empty() {
                 let path = sections[category];
                 if ![row.label.as_str(), row.value.as_str(), path, keywords]
                     .iter()
-                    .any(|x| x.to_lowercase().contains(&q))
+                    .any(|x| x.to_lowercase().contains(q))
                 {
                     return;
                 }
@@ -174,6 +152,22 @@ impl State {
                 ),
                 Ok(None) => {}
             }
+            let mut strategy = choice(
+                "search-strategy",
+                "默认搜索",
+                if self.v2.smart_search {
+                    "智能模式"
+                } else {
+                    "绝对模式"
+                },
+            );
+            strategy.path = if self.v2.smart_search {
+                "比较匹配质量和本次运行中成功打开的记录"
+            } else {
+                "优先显示应用，无应用命中时显示文件和目录"
+            }
+            .into();
+            push(0, strategy, "搜索策略 绝对模式 智能模式");
             push(0, toggle("hide-on-blur", "失焦时隐藏", p.hide_on_blur), "");
             push(
                 0,
@@ -193,20 +187,11 @@ impl State {
                     "状态栏 顶部状态栏 图标",
                 );
             }
-            push(
-                0,
-                choice("check-update", "检查更新", self.update.message()),
-                "在线检测更新 版本 升级 GitHub",
-            );
-            if let UpdateCheck::Done(Outcome::Available(release)) = &self.update {
+            for row in self.update.rows() {
                 push(
                     0,
-                    choice(
-                        "view-release",
-                        "查看新版本",
-                        &format!("{}  ↗", release.tag()),
-                    ),
-                    "检查更新 下载 GitHub",
+                    row,
+                    "检查更新 在线检测更新 在线更新 下载更新 安装更新 更新说明 版本 升级 GitHub",
                 );
             }
             let quit = if cfg!(target_os = "macos") {
@@ -280,7 +265,7 @@ impl State {
                     "files",
                     "文件搜索",
                     self.panel.files,
-                    "文件搜索服务 文件预览 目录范围 添加搜索目录 桌面 文档 下载",
+                    "文件搜索服务 文件预览 结果布局 单排 双排 单行 双行 显示所在目录 搜索范围 目录范围 添加搜索目录 添加自选目录 桌面 文档 下载 搜索全部本地磁盘 全盘搜索 索引 添加排除目录 取消排除",
                     p.files.enabled,
                 ),
                 (
@@ -298,6 +283,9 @@ impl State {
                     p.tools.chat,
                 ),
             ] {
+                if id == "chat" && !self.chat_available {
+                    continue;
+                }
                 let mut row = toggle(&format!("page-{id}"), label, checked);
                 row.detail = true;
                 if !available {
@@ -330,7 +318,11 @@ impl State {
                         &p.tools.model
                     },
                 ),
-                "AI 对话 AI 详译",
+                if self.chat_available {
+                    "AI 对话 AI 详译"
+                } else {
+                    "AI 详译"
+                },
             );
             for (id, label, chat, keywords) in [
                 (
@@ -341,6 +333,9 @@ impl State {
                 ),
                 ("chat-prompt", "AI 对话提示词", true, "聊天提示词 回答风格"),
             ] {
+                if chat && !self.chat_available {
+                    continue;
+                }
                 let value = if p.tools.prompt(chat) == Tools::default_prompt(chat) {
                     "默认"
                 } else {
@@ -353,6 +348,11 @@ impl State {
                 );
             }
         }
+        rows
+    }
+    pub fn settings_rows(&self, ui: &App) {
+        let q = ui.get_query().trim().to_lowercase();
+        let rows = self.options_for(self.category, &q);
         // A toggle can hide several options, or remove itself from the filter.
         // Preserve focus by identity, never by the old position.
         if ui.get_selected() >= 0 {
@@ -424,6 +424,13 @@ impl State {
             self.settings_rows(ui);
             return;
         }
+        if key == "search-strategy" {
+            self.v2.smart_search = !self.v2.smart_search;
+            self.intent = Default::default();
+            self.persist_interaction();
+            self.settings_rows(ui);
+            return;
+        }
         if key == "pin-style" {
             self.v2.pin_tab = !self.v2.pin_tab;
             self.pin_display(ui);
@@ -431,27 +438,11 @@ impl State {
             self.settings_rows(ui);
             return;
         }
-        if self.panel_option(ui, key) {
+        if self.update_option(ui, key) || self.panel_option(ui, key) {
             return;
         }
         let p = &mut self.prefs;
         match key {
-            "check-update" => {
-                if !matches!(self.update, UpdateCheck::Checking) {
-                    self.update = UpdateCheck::Checking;
-                    self.settings_rows(ui);
-                    self.jobs.check_update();
-                }
-                return;
-            }
-            "view-release" => {
-                if let UpdateCheck::Done(Outcome::Available(release)) = &self.update
-                    && let Err(message) = release.open()
-                {
-                    self.toast(ui, &message);
-                }
-                return;
-            }
             "login" => {
                 let enabled = ui
                     .get_options()
@@ -497,6 +488,9 @@ impl State {
             }
             "translation-prompt" | "chat-prompt" => {
                 let chat = key == "chat-prompt";
+                if chat && !self.chat_available {
+                    return;
+                }
                 ui.set_prompt_text(p.tools.prompt(chat).into());
                 ui.set_default_prompt(Tools::default_prompt(chat).into());
                 ui.set_config_error("".into());

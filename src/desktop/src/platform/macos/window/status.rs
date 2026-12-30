@@ -1,11 +1,11 @@
 //! Native menu-bar recall and the Dock icon for unbundled development runs.
 use super::{application, main_thread};
 use crate::App;
-use objc2::{
-    AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained,
-    runtime::AnyObject, sel,
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
+use objc2_app_kit::{
+    NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSMenu, NSMenuItem,
+    NSSquareStatusItemLength, NSStatusBar, NSStatusBarButton, NSStatusItem,
 };
-use objc2_app_kit::{NSImage, NSSquareStatusItemLength, NSStatusBar, NSStatusItem};
 use objc2_foundation::{NSBundle, NSCopying, NSData, NSObject, NSSize, NSString};
 use slint::ComponentHandle;
 
@@ -21,8 +21,44 @@ define_class!(
 
     impl StatusTarget {
         #[unsafe(method(showPanel:))]
-        fn show_panel(&self, _sender: &AnyObject) {
-            let _ = self.ivars().upgrade_in_event_loop(|ui| ui.invoke_command("show".into()));
+        fn show_panel(&self, sender: &NSStatusBarButton) {
+            if let Some(event) = application().currentEvent()
+                && (event.r#type() == NSEventType::RightMouseUp || event.modifierFlags().contains(NSEventModifierFlags::Control))
+            {
+                let menu = NSMenu::new(main_thread());
+                let automatic = self.ivars().upgrade().is_some_and(|ui| ui.get_auto_index());
+                for (tag, title) in ["打开 iGo", "设置", "自动索引", "退出"].iter().enumerate() {
+                    if tag == 3 {
+                        menu.addItem(&NSMenuItem::separatorItem(main_thread()));
+                    }
+                    // SAFETY: the menu tracks synchronously and this target
+                    // implements statusCommand: with an NSMenuItem argument.
+                    let item = unsafe {
+                        let item = menu.addItemWithTitle_action_keyEquivalent(
+                            &NSString::from_str(title), Some(sel!(statusCommand:)), &NSString::from_str("")
+                        );
+                        item.setTarget(Some(self));
+                        item
+                    };
+                    item.setTag(tag as isize);
+                    if tag == 2 && automatic { item.setState(1); }
+                }
+                NSMenu::popUpContextMenu_withEvent_forView(&menu, &event, sender);
+            } else {
+                let _ = self.ivars().upgrade_in_event_loop(|ui| ui.invoke_command("show".into()));
+            }
+        }
+
+        #[unsafe(method(statusCommand:))]
+        fn status_command(&self, item: &NSMenuItem) {
+            let command = match item.tag() {
+                0 => "show",
+                1 => "settings",
+                2 => "toggle-auto-index",
+                3 => "quit",
+                _ => return,
+            };
+            let _ = self.ivars().upgrade_in_event_loop(move |ui| ui.invoke_command(command.into()));
         }
     }
 );
@@ -62,6 +98,7 @@ impl StatusItem {
         image.setAccessibilityDescription(Some(&label));
         button.setImage(Some(&image));
         button.setToolTip(Some(&label));
+        button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
         let this = StatusTarget::alloc(mtm).set_ivars(ui.as_weak());
         // SAFETY: NSObject's init takes no arguments. The retained target
         // implements showPanel: with the signature expected by NSControl.

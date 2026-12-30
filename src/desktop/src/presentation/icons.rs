@@ -103,6 +103,21 @@ pub(super) struct Icons {
 
 impl Icons {
     pub fn new(ui: &App) -> Self {
+        // 独立于应用目录和视口缓存。系统关联查询不阻塞首帧或首次输入。
+        let weak = ui.as_weak();
+        let _ = thread::Builder::new()
+            .name("igo-browser-icon".into())
+            .spawn(move || {
+                const SIDE: u32 = 96;
+                if let Some(bytes) = apps::browser_icon(SIDE)
+                    && bytes.len() == (SIDE * SIDE * 4) as usize
+                {
+                    let pixels = Pixels::clone_from_slice(&bytes, SIDE, SIDE);
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        ui.set_browser_icon(Image::from_rgba8(pixels));
+                    });
+                }
+            });
         Self {
             ui: ui.as_weak(),
             shared: Arc::default(),

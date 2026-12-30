@@ -97,6 +97,10 @@ pub struct DeskPreferences {
 pub struct Interaction {
     pub desk: DeskPreferences,
     pub show_paths: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact_files: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub smart_search: bool,
     pub show_dock: bool,
     pub show_menu_bar: bool,
     pub search_hints: bool,
@@ -105,20 +109,26 @@ pub struct Interaction {
     pub hotkey: Option<String>,
     pub keys: [String; 7],
     pub prefixes: [String; 5],
+    // Preserve the original five-element array, including the dormant chat binding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_prefix: Option<String>,
 }
 impl Default for Interaction {
     fn default() -> Self {
         Self {
             desk: DeskPreferences::default(),
             show_paths: true,
+            compact_files: false,
+            smart_search: false,
             show_dock: true,
             show_menu_bar: true,
-            search_hints: false,
+            search_hints: true,
             frost: true,
             pin_tab: false,
             hotkey: None,
             keys: ["F1", "F5", "Tab", "F6", "Shift+F6", "Alt+Enter", "Alt+P"].map(String::from),
             prefixes: ["/", "//", "#", "@", ":"].map(String::from),
+            note_prefix: None,
         }
     }
 }

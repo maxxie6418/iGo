@@ -30,7 +30,7 @@ impl State {
     pub(super) fn remove_folder(&mut self, ui: &App, id: &str) {
         if self.folders.remove(id) {
             self.persist_folders();
-            if self.page != Page::Files {
+            if !ui.get_file_mode() {
                 self.render(ui, true);
             }
             self.toast(ui, "已移出收藏");
@@ -48,7 +48,7 @@ impl State {
         self.persist_folders();
         if self.page == Page::AddFavorite {
             self.finish_adding(ui);
-        } else if self.page != Page::Files {
+        } else if !ui.get_file_mode() {
             self.render(ui, true);
         }
         self.toast(

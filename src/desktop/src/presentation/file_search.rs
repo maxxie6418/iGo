@@ -1,12 +1,13 @@
-//! File mode owns no scanner outside the currently visible search session.
+//! All-local searches can keep a warm, watchable index between panel visits.
 mod hints;
 
 use super::{Page, State, preview::Session};
 use crate::{
     App, Entry, Preview,
-    files::{Update, Verified, Worker},
+    files::{IndexService, Update, Verified},
     platform::{files, window},
 };
+use igo_core::files::FileScope;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::path::{Path, PathBuf};
 
@@ -16,17 +17,31 @@ pub(super) fn badge(path: &Path) -> &'static str {
         .and_then(|s| s.to_str())
         .unwrap_or_default();
     match ext.to_ascii_lowercase().as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => "image",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "tif" | "heic" | "avif"
+        | "heif" | "svg" | "ico" | "psd" => "image",
         "pdf" => "PDF",
-        "doc" | "docx" => "W",
-        "xls" | "xlsx" => "X",
-        "ppt" | "pptx" => "P",
+        "doc" | "docx" | "docm" | "odt" | "rtf" | "pages" | "wps" => "W",
+        "xls" | "xlsx" | "xlsm" | "ods" | "numbers" | "et" => "X",
+        "ppt" | "pptx" | "pptm" | "odp" | "key" | "dps" => "P",
         "csv" => "CSV",
         "tsv" => "TSV",
-        "txt" => "TXT",
-        "md" => "MD",
+        "txt" | "rst" => "TXT",
+        "md" | "markdown" => "MD",
         "log" => "LOG",
+        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "cab" | "lz4" => "ZIP",
         _ => "",
+    }
+}
+
+fn scope_option(scope: FileScope) -> (&'static str, &'static str) {
+    match scope {
+        FileScope::All => ("toolbar-mixed", "文件与文件夹"),
+        FileScope::Folders => ("toolbar-folders", "仅文件夹"),
+        FileScope::Pdf => ("toolbar-file-pdf", "PDF"),
+        FileScope::Documents => ("toolbar-file-docs", "办公文档"),
+        FileScope::Images => ("toolbar-file-image", "图片"),
+        FileScope::Text => ("toolbar-file-text", "纯文本"),
+        FileScope::Archives => ("toolbar-file-zip", "压缩包"),
     }
 }
 
@@ -82,22 +97,47 @@ impl ReadingPosition {
 
 #[derive(Default)]
 pub(super) struct Search {
-    pub folders: bool,
+    pub scope: FileScope,
     pub pending_slash: bool,
     pub roots: Vec<PathBuf>,
-    worker: Option<Worker>,
+    pub(super) worker: Option<Box<dyn IndexService>>,
+    recall: crate::files::Recall,
+    opening: Option<(slint::SharedString, FileScope, Verified)>,
     serial: u64,
     hits: Vec<Verified>,
     selection: Selection,
     restoring: Option<ReadingPosition>,
     pending_preview: bool,
     pub(super) preview: Option<Session>,
-    last: Option<(slint::SharedString, bool)>,
+    last: Option<(slint::SharedString, FileScope)>,
 }
 impl Search {
+    pub(super) fn has_target(&self) -> bool {
+        matches!(self.selection, Selection::Active(_))
+    }
+    pub(super) fn clear_scope(&mut self) -> bool {
+        self.pending_slash = false;
+        std::mem::take(&mut self.scope) != FileScope::All
+    }
     pub fn stop(&mut self) {
-        self.serial = self.serial.wrapping_add(1);
+        self.recall = Default::default();
+        self.opening = None;
         self.worker = None;
+        self.reset_results();
+    }
+    pub(super) fn suspend(&mut self, keep_warm: bool) {
+        if !keep_warm {
+            self.worker = None;
+            self.reset_results();
+            return;
+        }
+        self.reset_results();
+        if let Some(worker) = &self.worker {
+            worker.search(self.serial, String::new(), FileScope::All);
+        }
+    }
+    fn reset_results(&mut self) {
+        self.serial = self.serial.wrapping_add(1);
         self.preview = None;
         self.restoring = None;
         self.pending_preview = false;
@@ -107,8 +147,7 @@ impl Search {
     }
     pub(super) fn forget_selection(&mut self) {
         self.selection = Selection::Initial;
-        self.folders = false;
-        self.pending_slash = false;
+        self.clear_scope();
     }
     pub(super) fn restore(&mut self, path: Option<String>, scroll: f32) {
         match (&self.selection, path.as_deref()) {
@@ -122,7 +161,7 @@ impl Search {
         });
     }
     pub(super) fn resume_preview(&mut self, expanded: bool) {
-        // Only a brief hide can request this. Settings never opt back in.
+        // A brief hide or a settings round trip can request a verified reopen.
         self.pending_preview = expanded && matches!(self.selection, Selection::Active(_));
     }
     // A second hide can arrive before the first restore has a row to show.
@@ -145,12 +184,24 @@ impl Search {
         self.pending_preview && self.waiting_for_target().is_some()
     }
     fn begin_query(&mut self, query: slint::SharedString) {
-        if self.restoring.is_none() || self.last.is_some() {
-            self.selection = Selection::Initial;
+        if query.trim().is_empty() || self.restoring.is_none() || self.last.is_some() {
+            // Preserve a deliberately chosen file while refining the same
+            // term. Clearing the input or changing scope drops that target.
+            let retain = self.last.as_ref().is_some_and(|(old, scope)| {
+                *scope == self.scope
+                    && !query.trim().is_empty()
+                    && !old.trim().is_empty()
+                    && (query.starts_with(old.as_str()) || old.starts_with(query.as_str()))
+                    // A second keystroke can arrive before the first reply.
+                    && matches!(&self.selection, Selection::Active(item) if self.hits.first() != Some(item))
+            });
+            if !retain {
+                self.selection = Selection::Initial;
+            }
             self.restoring = None;
             self.pending_preview = false;
         }
-        self.last = Some((query, self.folders));
+        self.last = Some((query, self.scope));
         self.serial = self.serial.wrapping_add(1);
         self.hits.clear();
     }
@@ -176,72 +227,221 @@ impl Search {
             worker.refresh()
         }
     }
+    pub(super) fn record_completion(&mut self, success: bool) {
+        if let Some((text, scope, verified)) = self.opening.take()
+            && success
+        {
+            self.recall.remember(&text, scope, verified);
+        }
+    }
 }
 
 impl State {
+    pub(super) fn show_file_scopes(&mut self, ui: &App) {
+        ui.set_tool_focus(-1);
+        // Counts must only describe verified rows. The first page cannot
+        // give totals for other scopes after truncation, or during a scan.
+        let counts = self.files.scope == FileScope::All
+            && !self.files.roots.is_empty()
+            && !ui.get_busy()
+            && self.files.hits.len() < crate::files::VISIBLE
+            && !ui.get_query().contains(['.', '。', '．'])
+            && ui.get_status().is_empty()
+            && !ui.get_query().trim().is_empty();
+        let actions = FileScope::OPTIONS.map(|scope| {
+            let (id, name) = scope_option(scope);
+            let mut label = name.to_owned();
+            if counts {
+                let n = self
+                    .files
+                    .hits
+                    .iter()
+                    .filter(|entry| {
+                        let hit = &entry.hit;
+                        scope == FileScope::All
+                            || hit
+                                .path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .and_then(|s| FileScope::classify(s, hit.is_dir))
+                                == Some(scope)
+                    })
+                    .count();
+                label.push_str(&format!("  ·  {n}"));
+            }
+            crate::MenuItem {
+                id: id.into(),
+                label: label.into(),
+                checked: scope == self.files.scope,
+            }
+        });
+        self.menu_target = "toolbar".into();
+        self.menu_ops = FileScope::OPTIONS
+            .iter()
+            .map(|&scope| scope_option(scope).0)
+            .collect();
+        ui.set_menu_index(self.files.scope as i32);
+        ui.set_menu("搜索类型".into());
+        ui.set_actions(ModelRc::new(VecModel::from(actions.to_vec())));
+    }
+
+    pub(super) fn change_file_scope(&mut self, ui: &App, name: &str) {
+        if let Some(scope) = FileScope::OPTIONS
+            .into_iter()
+            .find(|scope| scope_option(*scope).0.strip_prefix("toolbar-") == Some(name))
+        {
+            self.page = Page::Files;
+            self.browsing = true;
+            self.intent.comparing = None;
+            self.files.scope = scope;
+            self.files.pending_slash = false;
+            self.render(ui, false);
+            ui.invoke_activate();
+        }
+    }
+
+    pub(super) fn index_progress(&self) -> Option<crate::files::Progress> {
+        self.files.worker.as_ref().map(|worker| worker.progress())
+    }
+    pub(super) fn index_command(&mut self, command: &str) {
+        let config = &self.prefs.files;
+        if !config.enabled || !self.panel.files || (command == "auto" && !config.auto_index) {
+            return;
+        }
+        if let Some(worker) = &self.files.worker {
+            match command {
+                "refresh" => {
+                    worker.pause(false);
+                    worker.refresh();
+                }
+                "pause" => worker.pause(!worker.progress().paused),
+                _ => {}
+            }
+        } else {
+            let worker = self.jobs.index_service(config.clone());
+            if command == "refresh" {
+                worker.refresh();
+            }
+            worker.warm_up();
+            self.files.worker = Some(worker);
+        }
+    }
+    pub(super) fn schedule_index(&self, ui: &App, seconds: u64) {
+        self.index_timer.stop();
+        if self.prefs.files.enabled && self.prefs.files.auto_index && self.panel.files {
+            let weak = ui.as_weak();
+            self.index_timer.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_secs(seconds),
+                move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_command("auto-index".into());
+                    }
+                },
+            );
+        }
+    }
+
+    pub(super) fn cancel_probe(&mut self) {
+        if self.intent.comparing.take().is_some() {
+            self.files
+                .suspend(self.panel.files && self.prefs.files.enabled);
+        }
+    }
+    // Keep application results usable while a cold or paused index warms up.
+    // A probe owns a serial just like an explicit request, but never clears the UI.
+    pub(super) fn probe_files(&mut self, ui: &App) {
+        let query = ui.get_query();
+        self.files.clear_scope();
+        self.files.begin_query(query.clone());
+        let worker = self
+            .files
+            .worker
+            .get_or_insert_with(|| self.jobs.index_service(self.prefs.files.clone()));
+        worker.search(self.files.serial, query.trim().to_owned(), FileScope::All);
+    }
     pub fn request_files(&mut self, ui: &App) {
         if !ui.window().is_visible() {
             return;
         }
         let query = ui.get_query();
-        ui.set_folders(self.files.folders);
-        if self.files.last.as_ref() == Some(&(query.clone(), self.files.folders)) {
+        let blank = query.trim().is_empty();
+        ui.set_folders(self.files.scope == FileScope::Folders);
+        ui.set_filtered(self.files.scope != FileScope::All);
+        ui.set_file_scope(scope_option(self.files.scope).1.into());
+        if self.files.last.as_ref() == Some(&(query.clone(), self.files.scope)) {
             return;
         }
         self.dismiss(ui);
         self.close_preview(ui);
         let state = &mut self.files;
         state.begin_query(query.clone());
+        ui.set_inspection("".into());
         ui.set_rows(ModelRc::default());
         ui.set_selected(-1);
         ui.set_scroll(0.);
         ui.set_alternatives(0);
-        ui.set_heading(
-            if state.folders {
-                "仅文件夹 ×"
-            } else {
-                "文件与文件夹"
-            }
-            .into(),
-        );
-        ui.set_empty("正在搜索…".into());
-        ui.set_busy(true);
+        ui.set_heading(scope_option(state.scope).1.into());
+        ui.set_empty(if blank { "" } else { "正在搜索…" }.into());
+        ui.set_busy(!blank);
         ui.set_status("".into());
-        if query.trim().is_empty() {
-            // Do not let the previous query repopulate the prompt after clearing.
-            // No empty search is dispatched, including after a settings change.
-            state.worker = None;
-            state.restoring = None;
-            state.pending_preview = false;
-            state.roots.clear();
-            self.icons.clear();
-            ui.set_busy(false);
-            ui.set_empty("".into());
-            return;
-        }
         if state.worker.is_none() {
             self.icons.clear();
             let config = &self.prefs.files;
-            if !config.standard.contains(&true) && config.extra.is_empty() {
+            if !config.all_local && !config.standard.contains(&true) && config.extra.is_empty() {
                 state.restoring = None;
                 state.pending_preview = false;
-                ui.set_empty("请在设置中选择搜索目录".into());
+                if !blank {
+                    ui.set_empty("请在设置中选择搜索目录".into());
+                }
                 ui.set_busy(false);
                 return;
             }
-            state.worker = Some(self.jobs.file_worker(config.clone()));
+            state.worker = Some(self.jobs.index_service(config.clone()));
         }
         if let Some(worker) = &state.worker {
-            worker.query(state.serial, query.trim().to_owned(), state.folders);
+            worker.search(state.serial, query.trim().to_owned(), state.scope);
         }
     }
     pub fn show_files(&mut self, ui: &App, update: Update) {
-        if self.page != Page::Files
+        // Keep warming the index, but never let progress or a late result
+        // change the empty view, its selection, or its toolbar.
+        if !matches!(self.page, Page::Home | Page::Files)
+            || ui.get_blank()
             || !ui.window().is_visible()
             || self.files.worker.is_none()
             || update.serial != self.files.serial
         {
             return;
+        }
+        if !ui.get_file_mode() {
+            let Some(score) = self.intent.comparing else {
+                return;
+            };
+            if self.page != Page::Home
+                || ui.get_composing()
+                || self.choosing_result
+                || self.executing
+                || !ui.get_menu().is_empty()
+                || !ui.get_inspection().is_empty()
+            {
+                self.cancel_probe();
+                return;
+            }
+            if !self
+                .intent
+                .prefer_file(&ui.get_query(), score, &update.hits)
+            {
+                return;
+            }
+            self.intent.comparing = None;
+            self.icons.clear();
+            ui.set_file_mode(true);
+            ui.set_filtered(false);
+            ui.set_folders(false);
+            ui.set_file_scope(scope_option(FileScope::All).1.into());
+            ui.set_scroll(0.);
+            ui.set_keyboard_selection(false);
         }
         if self.files.roots != update.roots {
             // A remapped known folder invalidates the preview worker's scope.
@@ -249,6 +449,14 @@ impl State {
         }
         self.files.roots = update.roots;
         self.files.hits = update.hits;
+        self.files
+            .recall
+            .promote(&ui.get_query(), self.files.scope, &mut self.files.hits);
+        let budgets = if self.v2.compact_files {
+            [27, 16]
+        } else {
+            [hints::WIDE, hints::NARROW]
+        };
         let mut rows: Vec<_> = self
             .files
             .hits
@@ -265,45 +473,50 @@ impl State {
                         .to_string_lossy()
                         .as_ref()
                         .into(),
-                    hint: hints::parent_hint(parent, hints::WIDE),
-                    compact_hint: hints::parent_hint(parent, hints::NARROW),
+                    hint: hints::parent_hint(parent, budgets[0]),
+                    compact_hint: hints::parent_hint(parent, budgets[1]),
                     file_date: item.modified.as_str().into(),
                     file: true,
                     file_stamp: item.identity.stamp().into(),
-                    file_badge: badge(path).into(),
+                    file_badge: if hit.is_dir { "" } else { badge(path) }.into(),
+                    can_open: files::can_open(path, hit.is_dir),
                     folder: hit.is_dir,
                     ..Default::default()
                 }
             })
             .collect();
         if self.v2.show_paths {
-            hints::distinguish(&mut rows);
+            hints::distinguish(&mut rows, budgets);
         } else {
             for row in &mut rows {
                 row.hint = Default::default();
                 row.compact_hint = Default::default();
             }
         }
-        super::results::highlight(&mut rows, &ui.get_query());
+        super::results::highlight(&mut rows, &ui.get_query(), true);
         let (selected, reopen) = self.files.resolve_selection(update.busy);
         if selected < 0 {
-            self.dismiss(ui);
+            if self.menu_target != "toolbar" {
+                self.dismiss(ui);
+            }
             ui.set_inspection("".into());
         }
         ui.set_alternatives(update.alternatives.min(i32::MAX as usize) as i32);
-        ui.set_heading(if self.files.folders {
-            "仅文件夹 ×".into()
-        } else {
-            format!("文件与文件夹  ·  {}", update.count).into()
-        });
+        ui.set_heading(format!("{}  ·  {}", scope_option(self.files.scope).1, update.count).into());
         let show_prompt = rows.is_empty() && (update.busy || update.unavailable);
         ui.set_empty(
             if show_prompt {
                 &update.status
-            } else if self.files.folders {
+            } else if self.files.scope == FileScope::Folders {
                 "没有匹配的文件夹"
+            } else if self.files.scope != FileScope::All {
+                "当前类型没有匹配项"
             } else {
-                "没有匹配的文件或文件夹"
+                if self.page == Page::Home {
+                    "没有匹配的应用或文件"
+                } else {
+                    "没有匹配的文件或文件夹"
+                }
             }
             .into(),
         );
@@ -313,7 +526,7 @@ impl State {
         } else {
             update.status.into()
         });
-        let moved = ui.get_selected() >= 0 && selected != ui.get_selected();
+        let moved = selected != ui.get_selected();
         let restoring = self
             .files
             .restoring
@@ -337,7 +550,7 @@ impl State {
                     applied: ui.get_scroll(),
                 });
             }
-        } else if moved && selected >= 0 {
+        } else if selected >= 0 && moved {
             self.reveal_selection(ui, selected)
         }
     }
@@ -432,6 +645,11 @@ impl State {
             "open" | "locate" if !self.executing => {
                 self.executing = true;
                 self.auto_hide = true;
+                if self.v2.smart_search && action == "open" {
+                    self.intent.opening(&ui.get_query(), true);
+                }
+                self.files.opening =
+                    Some((ui.get_query(), self.files.scope, self.files.hits[i].clone()));
                 self.jobs.file_action(
                     self.files.roots.clone(),
                     hit.clone(),
@@ -443,10 +661,10 @@ impl State {
         }
     }
     pub(super) fn choose_root(
-        ui: &App,
+        host: &slint::Window,
         files: &mut crate::storage::FilePreferences,
     ) -> Result<(), String> {
-        match window::choose_folder(ui) {
+        match window::choose_from(host) {
             Ok(Some(path)) => {
                 let key = path.to_string_lossy().to_lowercase();
                 if files
@@ -459,6 +677,9 @@ impl State {
                     p.as_ref()
                         .is_some_and(|p| p.to_string_lossy().to_lowercase() == key)
                 }) {
+                    if files.all_local {
+                        return Err("全盘搜索已包含该目录".into());
+                    }
                     files.standard[i] = true;
                 } else {
                     files.extra.push(path)
@@ -485,6 +706,29 @@ mod tests {
             },
             identity: files::Identity::fixture(id),
         }
+    }
+
+    #[test]
+    fn refinement_keeps_verified_selection_but_clear_keeps_only_the_scope() {
+        let chosen = item("采购合同.pdf", 9);
+        let mut state = Search {
+            scope: FileScope::Pdf,
+            ..Default::default()
+        };
+        state.begin_query("cg".into());
+        state.hits = vec![item("采购清单.pdf", 8), chosen.clone()];
+        state.select(1);
+        state.begin_query("cgh".into());
+        state.begin_query("cght".into());
+        assert_eq!(state.resolve_selection(true), (-1, false));
+        state.hits = vec![item("采购合同扫描.pdf", 10), chosen];
+        assert_eq!(state.resolve_selection(false), (1, false));
+        state.begin_query("".into());
+        assert_eq!(state.scope, FileScope::Pdf);
+        assert!(matches!(state.selection, Selection::Initial));
+        assert!(state.clear_scope());
+        assert_eq!(state.scope, FileScope::All);
+        assert!(!state.clear_scope());
     }
 
     #[test]
@@ -578,13 +822,13 @@ mod tests {
         reselected.select(0);
         assert_eq!(reselected.resolve_selection(false), (0, false));
         let mut stopped = suspended();
-        stopped.folders = true;
+        stopped.scope = FileScope::Folders;
         stopped.pending_slash = true;
         stopped.stop();
         assert!(!stopped.pending_preview);
         stopped.forget_selection();
         assert!(matches!(stopped.selection, Selection::Initial));
-        assert!(!stopped.folders && !stopped.pending_slash);
+        assert!(stopped.scope == FileScope::All && !stopped.pending_slash);
         stopped.hits = vec![item("new.txt", 4)];
         assert_eq!(stopped.resolve_selection(false), (0, false));
     }

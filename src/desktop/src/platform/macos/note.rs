@@ -175,6 +175,11 @@ impl Editor {
             pane.text.set_clocks(values);
         }
     }
+    pub fn set_pin(&self, index: Option<usize>) {
+        if let Some(pane) = &self.0 {
+            pane.text.set_pin(index);
+        }
+    }
     pub fn paragraphs(&self) -> Option<(Vec<String>, usize)> {
         let view = &self.0.as_ref()?.text;
         if view.composing() {
@@ -260,6 +265,7 @@ impl Editor {
             use objc2_app_kit::NSBitmapImageFileType;
             use objc2_foundation::NSDictionary;
             let bounds = pane.scroll.bounds();
+            let selection = pane.text.selectedRange();
             let bitmap = pane
                 .scroll
                 .bitmapImageRepForCachingDisplayInRect(bounds)
@@ -276,6 +282,7 @@ impl Editor {
             .expect("encode note");
             if check_clock {
                 let frame = image::load_from_memory(&png.to_vec()).unwrap().to_rgba8();
+                assert_eq!(pane.text.selectedRange(), selection);
                 let gutter = (frame.width() as f64 * (1. - 112. / bounds.size.width)) as u32;
                 let ink = frame
                     .enumerate_pixels()
@@ -283,6 +290,24 @@ impl Editor {
                     .count();
                 assert!(ink > 1000, "missing reminder chip");
                 assert!(pane.text.textContainerOrigin().x < 20.);
+                if pane.text.test_pin_range() {
+                    // Require a continuous stroke in the text, away from the
+                    // reminder. The fixture grows the paragraph after pinning.
+                    let scale = frame.width() as f64 / bounds.size.width;
+                    let line = frame.rows().any(|row| {
+                        let mut run = 0;
+                        row.take(gutter as usize).any(|pixel| {
+                            let [r, g, b, a] = pixel.0;
+                            if a > 64 && r > 145 && r.saturating_sub(g.max(b)) > 48 {
+                                run += 1;
+                            } else {
+                                run = 0;
+                            }
+                            f64::from(run) >= 12. * scale
+                        })
+                    });
+                    assert!(line, "missing pinned paragraph underline");
+                }
             }
             if let Some(dir) = dir {
                 std::fs::write(

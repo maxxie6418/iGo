@@ -1,6 +1,7 @@
 //! Platform-independent application identity, search and usage rules.
 use serde::{Deserialize, Serialize};
 
+pub mod calculator;
 mod catalog;
 pub mod dictionary;
 pub mod files;

@@ -207,11 +207,10 @@ impl State {
             self.reconcile_reminders(ui, &eligible, initial);
         }
         let m = &mut self.marks;
-        let caption = m
-            .pin_index()
-            .map(|i| label(&m.rows[i].1))
-            .unwrap_or_default();
+        let mut pin = m.pin_index();
+        let caption = pin.map(|i| label(&m.rows[i].1)).unwrap_or_default();
         if caption.is_empty() {
+            pin = None;
             if m.unlinked_pin != m.data.pin {
                 m.clear()
             }
@@ -219,7 +218,7 @@ impl State {
             m.data.label = caption;
         }
         let id = m.rows.get(index).map(|r| r.0.clone()).unwrap_or_default();
-        ui.set_note_pinned(m.data.pin.as_ref() == Some(&id));
+        self.show_note_pin(ui, pin, index);
         ui.set_note_reminded(self.has_reminder(&id));
         self.pin_display(ui);
     }
@@ -256,6 +255,7 @@ impl State {
     }
     fn set_pin(&mut self, ui: &App, id: String, quick: bool) {
         let previous = self.marks.pin_index();
+        let mut moved = false;
         if self.marks.data.quick
             && let Some(i) = previous
             && self.marks.rows[i].0 != id
@@ -263,10 +263,12 @@ impl State {
         {
             self.note.editor.make_task(i);
             self.note_changed(ui);
+            moved = true;
         }
         self.marks.data.pin = Some(id);
         self.marks.data.quick = quick;
-        if let Some(i) = self.marks.pin_index() {
+        // Only retiring an old quick note moves the selection away from the target.
+        if moved && let Some(i) = self.marks.pin_index() {
             self.note.editor.go_to(i);
         }
         self.sync_marks(ui);
@@ -308,7 +310,7 @@ impl State {
     }
     pub(super) fn unpin(&mut self, ui: &App) {
         self.marks.clear();
-        ui.set_note_pinned(false);
+        self.show_note_pin(ui, None, self.marks.selected);
         self.pin_display(ui);
         self.flush_marks();
         if self.page == Page::Home {
@@ -338,7 +340,7 @@ impl State {
             self.toast(ui, "未找到原段落");
         }
     }
-    pub(super) fn add_line(&mut self, ui: &App, raw: &str, home: bool) {
+    pub(super) fn line_parts<'a>(&self, raw: &'a str) -> (bool, &'a str) {
         let source = raw.trim();
         let first = source.chars().next().unwrap_or_default();
         let pin = super::shortcuts::normalize(first).to_string() == self.v2.prefixes[4];
@@ -347,46 +349,94 @@ impl State {
         } else {
             source
         };
+        (pin, value)
+    }
+    pub(super) fn add_line(&mut self, ui: &App, raw: &str, home: bool) {
+        let (pin, value) = self.line_parts(raw);
+        if !home || pin {
+            self.append_line(ui, value, pin, home);
+        }
+    }
+
+    pub(super) fn quick_note(&mut self, ui: &App, timer: bool) {
+        if ui.get_composing()
+            || ui.get_blank()
+            || !matches!(
+                self.page,
+                Page::Home | Page::Files | Page::All | Page::Translation | Page::Note
+            )
+        {
+            return;
+        }
+        let query = ui.get_query();
+        let (_, value) = self.line_parts(&query);
+        if timer {
+            if self.valid_line(ui, value, true) {
+                self.query_reminder(ui, value);
+            }
+        } else {
+            self.append_line(ui, value, true, self.page != Page::Note);
+        }
+    }
+
+    fn valid_line(&self, ui: &App, value: &str, marked: bool) -> bool {
         if value.is_empty()
             || value.contains(['\r', '\n', '\0', '\u{fffc}'])
             || label(value).is_empty()
             || value.len() > 16384
         {
             self.toast(ui, "请输入一行有效便签内容");
-            return;
+            return false;
         }
-        if !self.panel.note || home && !pin {
-            return;
+        if !self.panel.note {
+            self.toast(ui, "请先启用便签");
+            return false;
         }
-        if pin && self.marks.blocked {
+        if marked && self.marks.blocked {
             self.toast(ui, "便签标记暂不可用，已保留原文件");
-            return;
+            return false;
         }
+        true
+    }
+
+    pub(super) fn append_line(
+        &mut self,
+        ui: &App,
+        value: &str,
+        pin: bool,
+        home: bool,
+    ) -> Option<String> {
+        if !self.valid_line(ui, value, pin || home) {
+            return None;
+        }
+        let origin = self.page;
+        let raw = ui.get_query();
         let detached = ui.get_detached();
         if home && !detached {
             self.change(ui, Page::Note);
         }
         if !self.note.ready || !ui.get_note_error().is_empty() {
             if home {
-                self.change(ui, Page::Home);
-                self.replace_input(ui, raw);
+                self.change(ui, origin);
+                self.replace_input(ui, &raw);
                 self.render(ui, false);
             }
             self.toast(ui, "便签读取失败，未追加文字");
-            return;
+            return None;
         }
         if let Err(e) = self.note.editor.append(value) {
             if home {
-                self.change(ui, Page::Home);
-                self.replace_input(ui, raw);
+                self.change(ui, origin);
+                self.replace_input(ui, &raw);
                 self.render(ui, false);
             }
             self.toast(ui, &e);
-            return;
+            return None;
         }
         self.note_changed(ui);
-        if pin && let Some(row) = self.marks.rows.last() {
-            self.set_pin(ui, row.0.clone(), true);
+        let id = self.marks.rows.last().map(|row| row.0.clone());
+        if pin && let Some(id) = &id {
+            self.set_pin(ui, id.clone(), true);
         }
         self.save_note(ui);
         if home {
@@ -395,6 +445,7 @@ impl State {
             self.replace_input(ui, "");
             ui.invoke_activate();
         }
+        id
     }
 }
 #[cfg(test)]

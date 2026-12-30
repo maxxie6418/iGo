@@ -1,0 +1,291 @@
+import { Palette, PanelScroll, Metrics } from "shared.slint";
+import { OptionRow } from "settings.slint";
+import { Action, SwitchMark, DialogSurface, DialogFooter } from "v2.slint";
+import { Connection } from "connection.slint";
+import { PromptEditor } from "prompt-editor.slint";
+
+export struct PreferenceGroup { title: string, rows: [OptionRow], columns: int, offset: int, step: int, first: int }
+export struct Volume { name: string, path: string, value: string, tint: color }
+
+component Label inherits Text {
+    color: Palette.ink; font-size: 14px; vertical-alignment: center; overflow: elide;
+}
+component Card inherits Rectangle {
+    border-radius: 11px; border-width: 1px; border-color: Palette.outline;
+    background: Palette.dark ? #282e38 : white;
+}
+component Setting inherits Rectangle {
+    in property <OptionRow> option;
+    in property <bool> focused;
+    callback choose();
+    border-radius: 8px;
+    background: focused ? Palette.highlight : hit.has-hover ? Palette.hover : transparent;
+    accessible-role: button;
+    accessible-label: option.label + " " + (option.toggle ? (option.checked ? "已开启" : "已关闭") : option.value);
+    accessible-action-default => {root.choose();}
+    private property <bool> strategy: option.id == "search-strategy";
+    private property <bool> pair: strategy || option.id == "files/file-rows" || option.id == "dark" || option.id == "pin-style";
+    private property <length> tail: pair ? (option.id == "pin-style" || strategy ? 162px : 94px) : option.toggle || option.radio ? 38px : min(self.width * 0.56,value.preferred-width + 14px);
+    Label {
+        x: 12px; y: root.option.path == "" ? 0px : 6px; height: root.option.path == "" ? parent.height : 23px;
+        width: parent.width - root.tail - 30px; text:root.option.label;
+    }
+    if option.path != "" : Label {
+        x: 12px; y: 28px; height: 21px; width: parent.width - root.tail - 28px;
+        text: root.option.path; font-size: 12px; color: Palette.muted;
+    }
+    value := Label {
+        x: parent.width - root.tail - 12px; width: root.tail;
+        text: root.option.value; color: Palette.accent; horizontal-alignment: right;
+        visible: !root.option.toggle && !root.option.radio && !root.pair;
+    }
+    if option.toggle && !pair : SwitchMark {x: parent.width - 48px; checked:root.option.checked; pressing: hit.pressed;}
+    if option.radio : Rectangle {
+        x: parent.width - 36px; width: 17px; height: 17px; border-radius:9px;
+        border-color: root.option.checked ? Palette.solid : Palette.subtle; border-width: root.option.checked ? 5px : 1px;
+    }
+    if pair : Rectangle {
+        x: parent.width - self.width - 12px; width: root.tail; height:32px;
+        background: Palette.dark ? Palette.dialog-control : #eaf0f6; border-radius:8px;
+        for t[i] in (root.strategy ? ["绝对模式","智能模式"] : root.option.id == "dark" ? ["浅色","深色"] : root.option.id == "pin-style" ? ["贴边页签","磨砂玻璃"] : ["单排","双排"]) : Rectangle {
+            private property <bool> picked: root.option.id == "dark" ? root.option.checked == (i==1) : t == root.option.value;
+            x: 3px + i * self.width; width: (parent.width - 6px)/2; height:26px; border-radius:6px;
+            background: self.picked ? (Palette.dark ? Palette.hover : white) : transparent;
+            Label { text:t; font-size:13px; horizontal-alignment:center; color:parent.picked ? Palette.accent : Palette.muted; }
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor:pointer;
+        clicked=>{
+            if !root.pair || self.mouse-x < self.width - root.tail - 12px ||
+                (self.mouse-x > self.width - 12px - root.tail/2) != (root.option.id == "dark" ? root.option.checked : root.option.value == "双排" || root.option.value == "磨砂玻璃" || root.option.value == "智能模式") {
+                root.choose();
+            }
+        }
+    }
+}
+
+export component PreferencesWindow inherits Window {
+    title: "iGo 设置";
+    default-font-family: Metrics.ui-font;
+    out property <length> initial-width: 960px;
+    out property <length> initial-height: 680px;
+    preferred-width: initial-width; preferred-height: initial-height; min-width: 870px; min-height: 520px;
+    background: Palette.dark ? #1b2028 : #f4f6f9;
+    in property <int> page;
+    in property <[PreferenceGroup]> groups;
+    in property <int> extent;
+    in property <bool> dirty;
+    in property <bool> listed;
+    in property <bool> show-index;
+    in property <string> total;
+    in property <string> status;
+    in property <string> operation;
+    in property <[Volume]> volumes;
+    in property <[color]> dots;
+    in property <string> notice;
+    in-out property <string> query;
+    in property <string> version;
+    callback action(string);
+    callback pick-service(int);
+    callback save-service(string,string,string,bool);
+    callback capture(string,bool,bool,bool);
+    in property <string> binding-title;
+    in property <string> binding-value;
+    in property <string> binding-error;
+    in property <int> binding-id;
+    in property <string> connection;
+    in-out property <string> prompt-text;
+    in property <string> default-prompt;
+    private property <string> pending-confirmation;
+    in property <string> url;
+    in property <string> active-model;
+    in property <string> model-name;
+    in property <[string]> services;
+    in property <int> service;
+    in property <bool> needs-key;
+    in property <bool> saved-key;
+    in property <bool> service-verified;
+    in property <string> config-error;
+    private property <bool> expanded;
+    private property <int> selected: -1;
+    private property <[string]> names: ["常规","外观与布局","快捷键与指令","应用搜索","文件搜索","翻译","便签与媒体","服务连接"];
+    private property <[image]> icons: [@image-url("icons/settings.svg"),@image-url("icons/sun.svg"),@image-url("icons/enter.svg"),@image-url("icons/apps.svg"),@image-url("icons/folder.svg"),@image-url("icons/translate.svg"),@image-url("icons/note.svg"),@image-url("icons/globe.svg")];
+    private property <length> side: 202px;
+    private property <length> overview: !show-index ? 0px : 146px + (expanded ? volumes.length * 32px : 0px);
+    forward-focus: keys;
+    public function reset-page() {
+        root.selected = -1; list.content-y = 0px; root.expanded = false; keys.focus();
+    }
+    changed binding-title => { if root.binding-title != "" { keys.focus(); } }
+    changed connection => { root.pending-confirmation = ""; }
+    function move-selection(step:int) {
+        if root.groups.length == 0 { return; }
+        let last = root.groups[root.groups.length - 1];
+        let count = last.first + last.rows.length;
+        root.selected = Math.mod((root.selected < 0 && step < 0 ? 0 : root.selected) + step + count, count);
+        root.action("@focus" + root.selected);
+    }
+    public function reveal(y:int) {
+        let pos = root.overview + y * 1px;
+        list.content-y = max(min(list.content-y,-pos + 44px),min(0px,list.height - pos - 64px));
+    }
+    keys := FocusScope {
+        key-pressed(e)=>{
+            if root.binding-title != "" {
+                if !e.repeat { root.capture(e.text,e.modifiers.control,e.modifiers.shift,e.modifiers.alt); }
+                return accept;
+            }
+            if e.text == Key.Escape {root.action("@close");return accept;}
+            if e.text == Key.LeftArrow || e.text == Key.RightArrow {root.action(e.text == Key.LeftArrow ? "@prev" : "@next");return accept;}
+            if e.modifiers.control && e.text == "f" {filter.focus();return accept;}
+            if e.text == Key.Tab || e.text == Key.UpArrow || e.text == Key.DownArrow {
+                root.move-selection(e.modifiers.shift || e.text == Key.UpArrow ? -1 : 1);return accept;
+            }
+            if e.text == Key.Return || e.text == " " {
+                if !e.repeat {root.action("@select" + max(0,root.selected));} return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        x:0; width:root.side; background: Palette.dark ? #202630 : #eaf0f6;
+        Rectangle { x:parent.width - 1px; width:1px; background:Palette.outline; }
+        Label { x:22px; y:15px; height:34px; text:"G"; font-weight:800; font-size:24px; }
+        Rectangle { x:39px; y:42px; background:Palette.logo-dot; width:5px; height:5px; border-radius:3px; }
+        Label { x:50px; y:17px; height:32px; text:"iGo 设置"; font-size:16px; font-weight:600; }
+        Card {
+            x:14px;y:63px;width:parent.width - 28px;height:37px;border-radius:8px;
+            border-color: filter.has-focus ? Palette.ring : Palette.outline;
+            if root.query == "" && filter.preedit-text == "" : Label {x:11px;text:"搜索设置";color:Palette.muted;font-size:13px;}
+            filter := TextInput {
+                x:11px; width:parent.width - 22px; height:parent.height; single-line:true; vertical-alignment:center;
+                text <=> root.query; font-size:14px; color: Palette.ink; accessible-label:"搜索设置";
+                edited=>{root.selected=-1;list.content-y=0px;root.action("@filter");}
+                key-pressed(e)=>{
+                    if self.preedit-text != "" {return reject;}
+                    if e.text == Key.Escape {root.action("@close");return accept;}
+                    if e.text == Key.Return || e.text == Key.DownArrow {keys.focus();root.move-selection(1);return accept;}
+                    return reject;
+                }
+            }
+        }
+        private property <length> pitch: clamp((self.height - 219px)/8,36px,42px);
+        for label[i] in ["偏好","搜索与工具","连接"] : Label {
+            x:24px; y:111px + i * 33px + (i==0 ? 0 : i==1 ? 3 : 7)*parent.pitch;
+            height:30px; text:label; font-size:12px; color:Palette.muted;
+        }
+        for name[i] in root.names : Rectangle {
+            private property <bool> active:root.page == i && root.query == "";
+            x:14px; width:parent.width - 28px; height:parent.pitch - 4px;
+            y:141px + i*parent.pitch + (i < 3 ? 0px : i < 7 ? 33px : 66px);
+            background: active ? Palette.solid.with-alpha(0.13) : tap.has-hover ? Palette.hover : transparent;
+            border-radius:8px; accessible-role:button; accessible-label:name;
+            Image {x:11px; width:17px; height:17px; source:root.icons[i]; colorize:parent.active ? Palette.accent : Palette.muted;}
+            Label {x:39px; text:name; color:parent.active ? Palette.accent : Palette.ink; font-weight:parent.active ? 600 : 400;}
+            tap := TouchArea {mouse-cursor:pointer; clicked=>{root.action("@page" + i);}}
+        }
+        if root.height > 590px : Label { x:24px; y:parent.height - 40px;height:24px;font-size:12px;color:Palette.subtle;text:root.version;}
+    }
+
+    Label { x:root.side + 24px; y:14px;height:40px;text:root.query != "" ? "搜索结果" : root.names[root.page];font-size:21px;font-weight:700; }
+    if root.show-index : Rectangle {
+        accessible-role:button; accessible-label:"在模式栏显示文件搜索";accessible-action-default=>{root.action("page-files");}
+        x:root.width - 164px; y:14px; width:140px;height:40px;
+        Label {text:"在模式栏显示";color:Palette.muted;font-size:13px;horizontal-alignment:right;width:94px;x:0;}
+        SwitchMark { x:104px;checked:root.listed; }
+        TouchArea {mouse-cursor:pointer;clicked=>{root.action("page-files");}}
+    }
+    list := PanelScroll {
+        x:root.side; y:67px; width:parent.width - self.x; height: parent.height - self.y - (root.dirty ? 58px : 0px);
+        content-height:max(self.height,root.overview + root.extent*1px + 16px);
+        if root.show-index : Card {
+            x:24px; y:0; width:list.width - 48px; height:root.overview - 10px;
+            Label {x:17px;y:10px;height:40px; text:root.total; font-size:20px;font-weight:650;}
+            Label {x:parent.width - 330px;y:10px;width:217px;height:40px;horizontal-alignment:right;text:root.status;color:Palette.accent;font-size:13px;}
+            Action {x:parent.width - 96px; y:14px; width:80px; height:33px; dialog:true; label:root.operation; enabled:root.operation != ""; visible:self.enabled; choose=>{root.action("@index");}}
+            for tint[i] in root.dots : Rectangle {
+                x:18px + i*(parent.width - 40px)/83;
+                y:61px; width:4px; height:4px; border-radius:1px; background:tint;
+                for k in [1,2] : Rectangle {y:k*8px;width:4px;height:4px;border-radius:1px;background:tint;}
+            }
+            for disk[i] in root.volumes : Rectangle {
+                visible:i<5; x:17px + 95px*i; y:93px; width:92px;height:32px;
+                Rectangle {x:0;width:8px;height:8px;border-radius:3px;background:disk.tint;}
+                Label { x:14px;width:75px;text:disk.name;font-size:12px;color:Palette.muted;}
+            }
+            Action {x:parent.width - 96px; y:93px; width:80px; height:30px; primary:true;soft:true;label:root.expanded ? "收起明细" : "查看明细";choose=>{root.expanded = !root.expanded;}}
+            if root.expanded : Rectangle {
+                x:16px;width:parent.width - 32px;y:128px;height:root.volumes.length*32px;
+                for disk[i] in root.volumes : Rectangle {
+                    y:i*32px;height:32px;
+                    Label { x:0;width:parent.width - 274px;text:disk.path; font-size:13px; }
+                    Label { x:parent.width - 270px;width:270px;text:disk.value; horizontal-alignment:right; font-size:13px; color:Palette.muted;}
+                }
+            }
+        }
+        if root.groups.length == 0 : Label {y:12px;x:24px;text:"没有匹配的设置";color:Palette.muted;}
+        for g in root.groups : Rectangle {
+            x:24px; y:root.overview + g.offset*1px; width:list.width - 48px;
+            height:30px + g.step*1px*Math.ceil(g.rows.length/g.columns);
+            Label {x:2px; y:0; height:28px;text:g.title; font-size:13px; font-weight:600;}
+            Card {
+                y:30px; height:parent.height - 30px;
+                for item[i] in g.rows : Setting {
+                    x:4px + Math.mod(i,g.columns)*self.width; y:2px + Math.floor(i/g.columns)*g.step*1px;
+                    width:(parent.width - 8px)/g.columns; height:g.step*1px - 4px; option:item;
+                    focused:root.selected == g.first + i;
+                    choose=>{keys.focus();root.selected=-1;root.action(item.id);}
+                    if i>=g.columns : Rectangle {x:12px;y:-2px;width:parent.width - 24px;height:1px;background:Palette.outline;}
+                }
+            }
+        }
+    }
+    if root.dirty : Rectangle {
+        x:root.side; y:parent.height - 58px;width:parent.width - self.x;height:58px;background:Palette.overlay;
+        Label {x:24px;text:"搜索范围有未应用的更改";font-size:13px;color:Palette.muted;}
+        Action {x:parent.width - 204px;label:"取消";choose=>{root.action("@discard");}}
+        Action {x:parent.width - 122px;width:98px;primary:true;label:"应用范围";choose=>{root.action("@apply");}}
+    }
+    if root.connection == "translation-prompt" || root.connection == "chat-prompt" : PromptEditor {
+        chat: root.connection == "chat-prompt";
+        value <=> root.prompt-text;
+        default-value: root.default-prompt;
+        error: root.config-error;
+        edited => { root.action("@edit"); }
+        save => { root.action("@prompt"); }
+        cancel => { root.action("@cancel"); }
+    }
+    if root.connection == "cloud" || root.connection == "model" : Connection {
+        confirmation <=> root.pending-confirmation;
+        active-model: root.active-model; verified: root.service-verified;
+        saved: root.saved-key; choices: root.services; chosen: root.service; needs-key: root.needs-key;
+        pick(i)=>{root.pick-service(i);}
+        cloud: root.connection == "cloud"; url: root.url; model: root.model-name; error: root.config-error;
+        cancel=>{root.action("@cancel");}
+        save(url,model,key,remove)=>{root.save-service(url,model,key,remove);}
+    }
+    if root.binding-title != "" : Rectangle {
+        background: Palette.veil;
+        TouchArea {}
+        DialogSurface {
+            Text { x: 20px; y: 13px; text: root.binding-title; font-size: 16px; font-weight: 600; color: Palette.ink; }
+            Text { y: 85px; text: root.binding-id >= 8 ? "按下新的标点符号" : "按下新的快捷键"; color: Palette.ink; font-size: 14px; }
+            Rectangle {
+                y: 119px; width: 265px; height: 52px; background: Palette.dialog-control; border-radius: 7px;
+                border-color: Palette.outline; border-width: 1px;
+                Text { text: root.binding-value; color: Palette.accent; font-size: 17px; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            Text { y: 185px; text: root.binding-id >= 8 ? "使用标点符号，避免与其他前缀重复。" : "系统已占用的快捷键可能无法使用。"; color: Palette.muted; font-size: 12px; }
+            DialogFooter { y: parent.height - self.height; resettable: true; error: root.binding-error;
+                choose(id)=>{root.action("@binding" + id);}
+            }
+        }
+
+    }
+    if root.notice != "" : Rectangle {
+        y:parent.height - (root.dirty ? 106px : 55px);height:36px; width:min(root.width - 52px,msg.preferred-width + 32px);
+        background:Palette.ink; border-radius:9px;
+        msg := Label {width:parent.width - 24px;text:root.notice;color:Palette.panel;horizontal-alignment:center;font-size:13px;}
+    }
+}

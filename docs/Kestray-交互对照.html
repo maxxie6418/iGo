@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>同样的 42 px · iGo 与 Kestray 搜索交互对照</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#182525;--soft:#516360;--line:#dce3df;--green:#086854;--mono:Consolas,"SFMono-Regular",monospace}
+body{margin:0;background:#f7f9f7;color:var(--ink);font:15px/1.75 "Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif}
+main{width:min(1300px,93%);margin:auto}
+a{color:var(--green);text-decoration:underline;text-decoration-color:#a3bdb1;text-underline-offset:4px}
+a:hover{color:#004235}
+button{font:inherit;cursor:pointer;color:inherit;border:0;background:none;padding:0;touch-action:manipulation}
+:focus-visible{outline:3px solid #119b81;outline-offset:3px}
+nav,.flex,.controls,.pairlabel,.bar,.nameplate,.meta{display:flex;align-items:center}
+nav{justify-content:space-between;padding:21px 0;border-bottom:1px solid var(--line);gap:16px;font-size:13px;flex-wrap:wrap}
+nav b{font-weight:700;font-size:16px;letter-spacing:.03em}
+nav b:before{content:"";display:inline-block;width:10px;height:10px;background:#f56035;border-radius:50%;margin-right:10px}
+nav span{color:var(--soft);font:12px var(--mono);margin-left:16px}
+nav div{display:flex;gap:24px}
+header{margin:42px 0 26px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(28px,3.2vw,47px);line-height:1.35;letter-spacing:-.035em;font-weight:700}
+h1 em{color:var(--green);font-style:normal;font-variant-numeric:tabular-nums}
+header p{max-width:950px;color:var(--soft);margin-top:10px;font-size:16px}
+.section{padding:36px 0 39px;border-top:1px solid var(--line)}
+.sectionhead{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px 20px;margin-bottom:16px}
+h2{font-size:23px;line-height:1.5}
+.num{font:600 13px var(--mono);color:var(--green);margin-right:12px;vertical-align:3px}
+.sectionhead>p{color:var(--soft);font-size:14px}
+.controls{gap:10px 24px;flex-wrap:wrap;margin-bottom:17px}
+.control{display:flex;align-items:center;gap:9px;color:var(--soft);font-size:13px}
+.seg{display:inline-flex;background:#e6ece9;padding:3px;border-radius:9px;gap:2px;line-height:1.4}
+.seg button{border-radius:6px;padding:6px 12px;font-size:13px;font-weight:500}
+.seg button:hover{background:#ffffff70}
+.seg button[aria-pressed=true]{background:white;color:#075445;box-shadow:0 1px 3px #153f2c21;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+.pairlabel{justify-content:space-between;gap:6px;margin:0 1px 9px;font-size:14px}
+.pairlabel small{color:var(--soft);font-size:12px}
+.demo{--panel:#fff;--fg:#232d35;--second:#50647b;--aux:#687787;--divider:#1725211a;--blue:#166abd;--hover:#2733360d;--sel:#e7f5ff;--pill:#293a4210;--edge:#26313429;--tile:#f3f5f7;--hint:#6d777c;--red:#ba424f;--purple:#7556b7;--cyan:#117880}
+.demo.dark{--panel:#262a2a;--fg:#fafafc;--second:#bdc7d3;--aux:#a4acad;--divider:#ffffff18;--blue:#71b9ff;--hover:#fff1;--sel:#193d5f;--pill:#ffffff22;--edge:#ffffff2b;--tile:#ffffff11;--hint:#a9afaf;--red:#ff8795;--purple:#bea6ff;--cyan:#63d5e7}
+.panel{color:var(--fg);background:var(--panel);border-radius:16px;box-shadow:inset 0 0 0 1px var(--edge),0 9px 21px -15px #12342f45;overflow:hidden;min-width:0;font-family:"PingFang SC","Microsoft YaHei UI",sans-serif}
+.panel svg{width:18px;height:18px;flex:none;display:block}
+.query{display:flex;align-items:center;gap:13px;height:52px;padding:0 20px;border-bottom:1px solid var(--divider);font-size:17px;font-weight:550}
+.query svg{color:var(--second)}
+.query small{margin-left:auto;color:var(--aux);font-size:12px;font-weight:400}
+.rows{isolation:isolate;position:relative;padding:6px 10px;min-height:316px}
+.group{height:30px;display:flex;align-items:end;padding:0 10px 3px;color:var(--hint);font-size:11.5px;font-weight:600;letter-spacing:.35px}
+.group:first-of-type{height:24px}
+.file{display:flex;align-items:center;position:relative;width:100%;height:42px;padding:0 10px;gap:10px;border-radius:8px;line-height:1;text-align:left;cursor:pointer}
+.file:focus-visible{outline:none}
+.rows:focus-within:has(:focus-visible){outline:2px solid var(--blue);outline-offset:-3px}
+.base .file[aria-selected=true]{background:var(--sel)}
+.base .file:hover:not([aria-selected=true]){background:var(--hover)}
+.icon{display:grid;place-items:center;width:31px;height:31px;flex:none;color:var(--red);position:relative}
+.icon.doc{color:var(--purple)}
+.icon.image{color:var(--cyan)}
+.base .icon svg{width:30px;height:30px}
+.base .icon:after{position:absolute;content:attr(data-ext);font:bold 8px/11px var(--mono);letter-spacing:.1px;color:var(--panel);width:22px;left:2px;bottom:3px;background:var(--badge);border-radius:2px;text-align:center}
+.copy{min-width:0;flex:1}
+.title,.path{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.title{font-size:14px;font-weight:500;line-height:21px}
+.path{margin-top:1px;font-size:12px;line-height:18px;color:var(--second)}
+mark{background:none;color:var(--blue);font-weight:650}
+.time{margin-left:auto;font:12px "Segoe UI",sans-serif;color:var(--second);font-variant-numeric:tabular-nums}
+.cue{flex:none;width:26px;text-align:center;margin-left:4px;color:var(--second);visibility:hidden}
+.file[aria-selected=true] .cue,.base .file:hover .cue{visibility:visible}
+.ref .file{margin:0;height:42px;border-radius:10px}
+.ref:not(.two) .file{margin:1px 0}
+.ref .icon{width:30px;height:30px;background:color-mix(in srgb,currentColor 15%,transparent);border-radius:8px}
+.ref .icon svg{width:16px;height:16px}
+.ref .title{font-weight:600;font-size:14.5px}
+.ref .path{color:var(--hint)}
+.ref:not(.two) .copy{display:flex;align-items:center;gap:9px}
+.ref:not(.two) .path{font-size:12.5px;max-width:45%;flex-shrink:2}
+.ref.two .path{line-height:15px;margin:0}
+.ref.two .title{line-height:19px;font-size:14px}
+.ref.two .time{color:var(--hint);font-size:11.5px}
+.ref .cue,kbd{border:1px solid var(--edge,#c0cac4);background:var(--tile,#fff);border-radius:5px;font:600 12px/18px "Segoe UI",sans-serif;display:inline-block;min-width:20px;text-align:center}
+.ref .cue{width:22px}
+.focusplate{position:absolute;top:0;height:42px;left:10px;right:10px;z-index:-1;pointer-events:none;border:1px solid var(--edge);background:var(--pill);border-radius:10px}
+.panelbottom{padding:0 19px;min-height:38px;display:flex;align-items:center;flex-wrap:wrap;gap:12px;border-top:1px solid var(--divider);color:var(--second);font-size:12px}
+.panelbottom span+span{margin-left:auto}
+.panelbottom kbd{margin-right:3px}
+.hint{display:flex;justify-content:space-between;align-items:center;gap:8px 22px;flex-wrap:wrap;color:var(--soft);font-size:13px;margin-top:14px}
+.replay{padding:5px 14px;font-size:13px;font-weight:600;border-radius:7px;border:1px solid #b5cdc4;color:var(--green);background:#fff}
+.replay:hover{background:#ebf8f2}
+.notes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:29px;margin-top:28px}
+.notes h3,.split h3{font-size:16px;font-weight:650;line-height:1.55;margin-bottom:6px}
+.notes p,.split p,.foot{color:var(--soft);font-size:14px}
+.notes article{border-top:2px solid #d3e3db;padding-top:12px}
+.bar{gap:8px;min-height:54px;border-bottom:1px solid var(--divider);padding:0 19px;font-size:13px;color:var(--second)}
+.btype,.preview,.action{height:26px;display:flex;align-items:center;justify-content:center;gap:4px;border-radius:6px}
+.btype{width:96px;font-size:12px;font-weight:550}
+.base .btype{background:var(--sel);color:var(--blue)}
+.ref .btype{background:var(--hover)}
+.action{width:26px}
+.preview{width:63px}
+.empty .base .preview{display:none}
+.empty .ref .preview{opacity:.38}
+.bar-note{display:flex;align-items:center;height:57px;padding:0 19px;gap:8px;color:var(--second);font-size:13px}
+.bar-note b{font:600 13px var(--mono);margin-left:auto;color:var(--fg)}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+.switches,.timing{background:white;border:1px solid var(--line);border-radius:14px;padding:22px 25px}
+.switchrow{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);margin-top:14px;padding-top:13px;font-size:14px}
+.switch{display:grid;place-items:center;min-width:50px;height:36px}
+.track{position:relative;display:block;width:36px;height:21px;background:#cbd2d7;border-radius:11px}
+.track:before{content:"";position:absolute;width:15px;height:15px;top:3px;left:3px;background:white;box-shadow:0 1px 3px #192a3440;border-radius:100px}
+.switch[aria-checked=true] .track{background:#228be6}
+.switch[aria-checked=true] .track:before{left:18px}
+.soft .track{transition:background .15s}
+.soft .track:before{transition:left .15s cubic-bezier(.2,.85,.32,1),width .085s}
+.soft:active .track:before{width:19px}
+.soft[aria-checked=true]:active .track:before{left:14px}
+.tline{display:grid;align-items:center;grid-template-columns:78px 1fr 59px;gap:8px;margin-top:10px;font-size:13px;color:var(--soft)}
+.tline i{height:7px;background:#eef2ef;border-radius:6px}
+.tline i:before{content:"";display:block;width:calc(var(--ms)*100% / 290);height:100%;background:#5a9886;border-radius:6px}
+.tline b{font:13px var(--mono);text-align:right}
+.foot{margin-top:14px}
+footer{padding:23px 0 40px;border-top:1px solid var(--line);font-size:13px;color:var(--soft)}
+footer a{margin-right:18px}
+.grid>div,.split>div{min-width:0}
+footer a{display:inline-block}
+@media(max-width:1040px){main{max-width:700px}.grid,.split{grid-template-columns:minmax(0,1fr)}.pairlabel b{white-space:nowrap}.notes{gap:18px}.rows{min-height:0}}
+@media(max-width:640px){nav span{display:none}nav{padding:14px 0;gap:5px}nav div{gap:12px}header{margin:25px 0 16px}header p{font-size:14px}h1{text-wrap:balance}.sectionhead p{text-wrap:pretty}.section{padding:22px 0}.notes{grid-template-columns:1fr}.sectionhead{gap:4px}.controls{gap:9px}.seg button{padding:6px 9px}.rows{padding-left:5px;padding-right:5px}.focusplate{left:5px;right:5px}.file{padding:0 6px;gap:6px}.bar{padding:0 10px}.bar-note{padding:0 12px;font-size:12px}.query{padding:0 13px}.time{font-size:11px}.cue{margin:0;width:20px}.panelbottom{gap:5px;padding:0 12px}.notes h3{font-size:15px}.split>div{padding:18px}.pairlabel{font-size:13px}.pairlabel small{font-size:11px}.sectionhead>h2{font-size:20px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+ <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+ <symbol id="page" viewBox="0 0 32 32"><path fill="currentColor" fill-opacity=".09" d="M5 29V3q0-1 1-1h13l8 8v19q0 1-1 1H6q-1 0-1-1Z"/><path d="M19 2v8h8M10 13h9M10 16h5"/></symbol>
+ <symbol id="pdf" viewBox="0 0 24 24"><path d="M12 6Q9 2 2 4v15q6-2 10 1 4-3 10-1V4Q15 2 12 6v14M5 9h3M5 13h2m9-4h3m-3 4h2"/></symbol>
+ <symbol id="doc" viewBox="0 0 24 24"><path d="M4 21V3q0-1 1-1h10l5 5v14q0 1-1 1H5q-1 0-1-1ZM14 2v6h6M8 12h8m-8 4h6"/></symbol>
+ <symbol id="image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m3 18 5-5 3 3 5-6 5 5"/><circle cx="9" cy="8" r="1.5"/></symbol>
+ <symbol id="peek" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/></symbol>
+ <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+</defs>
+</svg>
+<main>
+<nav><b>iGo 设计笔记<span>01 / KESTRAY</span></b><div><a href="Kestray-设计参考.md">功能记录与分析</a><a href="https://github.com/Ciao1019/kestray/blob/8f0821eb24260b796faff39b9f96f416391fd35e/docs/images/readme/preview-instant.png" target="_blank" rel="noopener">查看 Kestray 原图 ↗</a></div></nav>
+<header><h1>同样的 <em>42 px</em>，为什么看起来更从容？</h1>
+<p>看一眼列表，找到「华东」的采购合同。再快速换几次选中项。注意眼睛先看到什么、哪些东西跟着动、哪些东西始终留在原位。</p></header>
+<section class="section">
+<div class="sectionhead"><h2><span class="num">01</span>一行里，谁应该最醒目？</h2><p>同一批示例文件，同一底色。两组列表联动。</p></div>
+<div class="controls">
+<div class="control">右侧排版<div class="seg" data-key="layout"><button data-val="one" aria-pressed="true">Kestray 单行</button><button data-val="two" aria-pressed="false">iGo 双行提案</button></div></div>
+<div class="control">搜索<div class="seg" data-key="query"><button data-val="han" aria-pressed="true">采购合同</button><button data-val="pin" aria-pressed="false">cght</button></div></div>
+<div class="control">同色比较<div class="seg" data-key="color"><button data-val="light" aria-pressed="true">浅色</button><button data-val="dark" aria-pressed="false">深色</button></div></div>
+</div>
+<div class="grid demo" id="compare">
+ <div><div class="pairlabel"><b>A　iGo 当前结构</b><small>双行 · 路径与日期同级</small></div><div class="panel base" id="a"></div></div>
+ <div><div class="pairlabel"><b id="rt">B　Kestray 排版观察</b><small id="rs">单行 · 按类型分组</small></div><div class="panel ref" id="b"></div></div>
+</div>
+<div class="hint"><div>点选任一行，按 <kbd>↑</kbd> <kbd>↓</kbd> 或快速移过 B 组。<span id="picked" aria-live="polite"></span></div><button class="replay" id="play">演示连续换行</button></div>
+<div class="notes">
+<article><h3>同样高的行，容纳不同的信息</h3><p>Kestray 把摘要放在标题右侧，给分组留出空间。两份文件同名时，再切到「iGo 双行提案」看路径。独立一行的路径能容纳更长的目录，也能保留日期。</p></article>
+<article><h3>选中整行，强调几个字</h3><p>左侧把底色给当前行。右侧用中性的底和细线表示选择，把蓝色留给命中文字。切到 cght，可以直接看到首字母命中了哪四个字。</p></article>
+<article><h3>手指比动画快时</h3><p>左侧逐行换色。右侧只有一块底色，它从当前位置转向最新目标，文字和图标保持在原位。按键指示立即更新，无需等动画结束。</p></article>
+</div>
+</section>
+<section class="section">
+<div class="sectionhead"><h2><span class="num">02</span>指针落下时，按钮还在原处吗？</h2><p>假设已开启文件预览功能。切换状态，盯住两侧的省略号。</p></div>
+<div class="controls"><div class="control">查询状态<div class="seg" data-key="selection"><button data-val="selected" aria-pressed="true">已选中文件</button><button data-val="empty" aria-pressed="false">暂无结果</button></div></div></div>
+<div class="grid demo" id="bars">
+ <div><div class="pairlabel"><b>A　根据选中状态增减入口</b><small>iGo 默认分栏的坐标关系</small></div><div class="panel base"></div></div>
+ <div><div class="pairlabel"><b>B　预留相同空间</b><small>iGo 局部提案</small></div><div class="panel ref"></div></div>
+</div>
+<p class="foot">示意只展开两种状态，不模拟加载耗时。实际是否能看到跳动取决于渲染时机。借鉴 Kestray 固定上沿的思路，右侧只改变预览的可用性。若用户关闭预览功能，两种状态都可以撤掉入口。</p>
+</section>
+<section class="section">
+<div class="sectionhead"><h2><span class="num">03</span>按住、松开、反悔</h2><p>点击前也有反馈，取消后不留下错误状态。</p></div>
+<div class="split">
+ <div class="switches"><h3>把按下和切换拆开</h3><p>按住右边的开关，移出后松手。再快速点击两次。两项独立演示，不会修改设置。</p>
+ <div class="switchrow">iGo 现有端点切换<button class="switch" role="switch" aria-label="现有端点切换" aria-checked="false"><span class="track"></span></button></div>
+ <div class="switchrow">短按反馈与中途折返<button class="switch soft" role="switch" aria-label="短按反馈与中途折返" aria-checked="false"><span class="track"></span></button></div>
+ </div>
+ <div class="timing"><h3>Kestray 为不同动作分配不同时间</h3><p>这些是独立的动效参数，不能相加推算启动时间。</p>
+ <div class="tline">内容退出<i style="--ms:120"></i><b>120 ms</b></div>
+ <div class="tline">指针反馈<i style="--ms:140"></i><b>140 ms</b></div>
+ <div class="tline">尺寸变化<i style="--ms:170"></i><b>170 ms</b></div>
+ <div class="tline">内容进入<i style="--ms:240"></i><b>240 ms</b></div>
+ <div class="tline">浮窗进入<i style="--ms:290"></i><b>290 ms</b></div></div>
+</div>
+<p class="foot">Kestray 的滑块在按住时先变形，状态确认后才移动，背景填充可以中断。示意用 iGo 的 85ms 和 150ms 展示更短的处理方式，减少动态效果时直接切换。</p>
+</section>
+<footer>依据 Kestray 0.0.4 和 iGo 0.14.1-dev.9 的界面结构绘制，统一了主题与示例数据。页面不复现系统材质、原生字体渲染和实际速度。<br>
+<a href="https://github.com/Ciao1019/kestray/blob/8f0821eb24260b796faff39b9f96f416391fd35e/cmd/kestray/results.go#L146-L224">选中反馈 ↗</a><a href="https://github.com/Ciao1019/kestray/blob/8f0821eb24260b796faff39b9f96f416391fd35e/cmd/kestray/settings_switch.go#L15-L89">开关细节 ↗</a><a href="https://github.com/Ciao1019/kestray/blob/8f0821eb24260b796faff39b9f96f416391fd35e/cmd/kestray/motion.go#L9-L65">动效参数 ↗</a><a href="https://github.com/Ciao1019/kestray/blob/8f0821eb24260b796faff39b9f96f416391fd35e/docs/images/readme/preview-video.png">预览原图 ↗</a><a href="readme/files.png" id="original">iGo 原型图</a></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const sample=[
+ ['pdf','PDF','采购合同_签署版.pdf','项目资料 / 华北 / 已签署','2026-12-27'],
+ ['pdf','PDF','采购合同_签署版.pdf','项目资料 / 华东 / 已签署','2026-12-26'],
+ ['doc','DOC','采购合同_补充条款.docx','法务 / 条款修订','2026-12-23'],
+ ['doc','MD','年度采购合同清单.md','项目资料 / 清单','2026-12-21'],
+ ['image','PNG','采购合同扫描件.png','归档 / 票据','2026-12-19']
+];
+const labels={pdf:'PDF',doc:'文档',image:'图片'};
+const state={layout:'one',query:'han',color:'light',selection:'selected'};
+const reduce=matchMedia('(prefers-reduced-motion:reduce)');
+const icon=id=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><use href="#'+id+'"/></svg>';
+let active=0,frame=0,pos=0,velocity=0,last=0,target=0,timer;
+function draw(panel){
+ const alt=panel.id==='b',group=alt && state.layout==='one';
+ panel.classList.toggle('two',alt && !group);
+ const words=state.query==='pin'?'cght':'采购合同';
+ let html='<div class="query">'+icon('search')+words+'<small>5 项结果</small></div>';
+ html+='<div class="rows" role="listbox" aria-label="'+(alt?'右':'左')+'侧示例文件">'+(alt?'<span class="focusplate"></span>':'');
+ sample.forEach(([type,ext,title,dir,date],i)=>{
+   if(group && sample[i-1]?.[0]!==type) html+='<div class="group" aria-hidden="true">'+labels[type]+'</div>';
+   const name=alt||state.query==='han'?title.replace('采购合同','<mark>采购合同</mark>'):title;
+   html+='<div role="option" data-i="'+i+'" class="file" aria-label="'+title+'，'+dir+'"><span aria-hidden="true" style="--badge:var(--'+({pdf:'red',doc:'purple',image:'cyan'})[type]+')" class="icon '+type+'" data-ext="'+ext+'">'+icon(alt?type:'page')+'</span><div class="copy"><span class="title">'+name+'</span><span class="path">'+dir+'</span></div>'+(group?'':'<span class="time">'+date+'</span>')+'<span class="cue" aria-hidden="true">'+(alt?'↵':'···')+'</span></div>';
+ });
+ panel.innerHTML=html+'</div><div class="panelbottom">'+(alt?'<span><kbd>↑</kbd><kbd>↓</kbd> 移动</span><span>当前行 <kbd>↵</kbd></span>':'<span>5 项</span>')+'</div>';
+}
+function tick(now){
+ const dt=Math.min(.032,Math.max(.001,(now-last)/1000));
+ last=now;
+ for(let i=0;i<4;i++){
+   velocity+=(500*(target-pos)-38*velocity)*dt/4;
+   pos+=velocity*dt/4;
+ }
+ if(Math.abs(target-pos)<.12&&Math.abs(velocity)<2){pos=target;velocity=0;frame=0}
+ else frame=requestAnimationFrame(tick);
+ movePlate();
+}
+function movePlate(){$('b').querySelector('.focusplate').style.transform='translateY('+pos+'px)'}
+function choose(i,jump=false){
+ active=Math.max(0,Math.min(i,sample.length-1));
+ document.querySelectorAll('.file').forEach(row=>{
+   const chosen=+row.dataset.i===active;
+   row.setAttribute('aria-selected',chosen);
+   row.tabIndex=chosen?0:-1;
+ });
+ target=$('b').querySelector('[aria-selected=true]').offsetTop;
+ if(jump||reduce.matches){
+   cancelAnimationFrame(frame);frame=0;pos=target;velocity=0;movePlate();
+ }else if(!frame){last=performance.now();frame=requestAnimationFrame(tick)}
+ $('picked').textContent='当前选中第 '+(active+1)+' 项，'+sample[active][3]+'。';
+}
+function refresh(){
+ draw($('a'));draw($('b'));choose(active,true);
+ const two=state.layout==='two';
+ $('rt').textContent=two?'B　iGo 双行提案':'B　Kestray 排版观察';
+ $('rs').textContent=two?'双行 · 保留路径与日期':'单行 · 按类型分组';
+}
+function cancel(){
+ clearTimeout(timer);timer=null;$('play').textContent='演示连续换行';
+}
+$('compare').addEventListener('click',e=>{
+ const row=e.target.closest('.file');if(!row)return;
+ cancel();choose(+row.dataset.i);row.focus({preventScroll:true});
+});
+$('b').addEventListener('pointermove',e=>{
+ const row=e.target.closest('.file');
+ if(row&&e.pointerType==='mouse'&&(e.movementX||e.movementY)&&+row.dataset.i!==active){
+    cancel();choose(+row.dataset.i);
+    if(document.activeElement.closest('.file'))row.focus({preventScroll:true});
+ }
+});
+$('compare').addEventListener('keydown',e=>{
+ if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key)||!e.target.closest('.file'))return;
+ e.preventDefault();cancel();
+ choose(({ArrowUp:active-1,ArrowDown:active+1,Home:0,End:sample.length-1})[e.key]);
+ e.target.closest('.rows').querySelector('[aria-selected=true]').focus({preventScroll:true});
+});
+$('play').onclick=()=>{
+ if(timer){cancel();return}
+ const seq=[0,1,2,3,2,1,4,1];
+ $('play').textContent='停止演示';
+ const step=()=>{choose(seq.shift());if(seq.length)timer=setTimeout(step,seq.length===2?310:165);else cancel()};
+ step();
+};
+document.querySelectorAll('#bars .panel').forEach((bar,i)=>{
+ bar.innerHTML='<div class="bar"><span class="btype">文件与文件夹 ▾</span><span class="preview">'+icon('peek')+'预览</span><span class="action">···</span><span class="action">'+icon('back')+'</span></div><div class="bar-note"><span></span><b></b></div>';
+});
+function updateBars(){
+ const empty=state.selection==='empty';
+ $('bars').classList.toggle('empty',empty);
+ document.querySelectorAll('.bar-note').forEach((el,i)=>{
+  el.firstElementChild.textContent=empty?(i?'入口留在原处，暂时禁用':'入口消失，后方按钮左移'):'可预览当前文件';
+  el.lastElementChild.textContent=empty&&!i?'−71 px':'0 px';
+ });
+}
+document.querySelectorAll('.seg').forEach(seg=>{
+ seg.onclick=e=>{
+  const b=e.target.closest('button');if(!b)return;
+  cancel();const key=seg.dataset.key;state[key]=b.dataset.val;
+  seg.querySelectorAll('button').forEach(btn=>btn.setAttribute('aria-pressed',btn===b));
+  if(key==='selection')updateBars();
+  else if(key==='color')document.querySelectorAll('.demo').forEach(p=>p.classList.toggle('dark',state.color==='dark'));
+  else refresh();
+ };
+});
+document.querySelectorAll('.switch').forEach(el=>el.onclick=()=>el.setAttribute('aria-checked',el.getAttribute('aria-checked')!=='true'));
+refresh();updateBars();
+</script>
+</body>
+</html>

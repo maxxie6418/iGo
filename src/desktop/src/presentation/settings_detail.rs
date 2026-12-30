@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     App, OptionRow, Preview,
+    platform::window,
     storage::{Engine, FilePreferences, Provider, Tools},
 };
 use igo_core::SearchPolicy;
@@ -29,6 +30,7 @@ pub(super) enum Draft {
     },
     Files {
         files: FilePreferences,
+        compact: bool,
         paths: bool,
         preview: bool,
     },
@@ -52,8 +54,14 @@ impl State {
         if self.page != Page::Settings || self.detail.is_some() || !ui.get_connection().is_empty() {
             return;
         }
+        let Some((title, draft)) = self.draft_for(ui, id) else {
+            return;
+        };
+        self.begin_detail(ui, id, title, draft);
+    }
+    pub(super) fn draft_for(&self, ui: &App, id: &str) -> Option<(&'static str, Draft)> {
         let p = &self.prefs;
-        let (title, draft) = match id {
+        Some(match id {
             "layout" => (
                 "栏位布局",
                 Draft::Layout(if self.panel.status {
@@ -75,20 +83,23 @@ impl State {
                 "文件搜索",
                 Draft::Files {
                     files: p.files.clone(),
+                    compact: self.v2.compact_files,
                     paths: self.v2.show_paths,
                     preview: ui.global::<Preview>().get_enabled(),
                 },
             ),
             "translation" => ("翻译", Draft::Translation(p.tools.clone())),
-            "chat" => (
+            "chat" if self.chat_available => (
                 "AI 对话",
                 Draft::Chat {
                     chat: p.tools.chat,
                     enter_send: p.tools.enter_send,
                 },
             ),
-            _ => return,
-        };
+            _ => return None,
+        })
+    }
+    fn begin_detail(&mut self, ui: &App, id: &str, title: &str, draft: Draft) {
         let rows = ui.get_options();
         let origin = rows
             .iter()
@@ -108,9 +119,23 @@ impl State {
             self.detail_rows(ui, false);
         }
     }
-    fn detail_rows(&self, ui: &App, first: bool) {
+    pub(super) fn detail_rows(&self, ui: &App, first: bool) {
         let Some(draft) = &self.detail else { return };
-        let rows: Vec<_> = match draft {
+        let rows = self.draft_rows(draft);
+        let index = if first {
+            if matches!(draft, Draft::Layout(_) | Draft::Engine(_)) {
+                rows.iter().position(|r| r.checked).unwrap_or(0) as i32
+            } else {
+                0
+            }
+        } else {
+            ui.get_detail_selected().min(rows.len() as i32 - 1)
+        };
+        ui.set_detail_rows(ModelRc::new(VecModel::from(rows)));
+        ui.set_detail_selected(index);
+    }
+    pub(super) fn draft_rows(&self, draft: &Draft) -> Vec<OptionRow> {
+        match draft {
             Draft::Layout(selected) => LAYOUTS
                 .iter()
                 .enumerate()
@@ -165,23 +190,40 @@ impl State {
                 files,
                 preview,
                 paths,
+                compact,
             } => {
                 let mut rows = vec![
-                    toggle("files", "文件搜索服务", files.enabled),
+                    choice(
+                        "file-rows",
+                        "结果布局",
+                        if *compact { "单排" } else { "双排" },
+                    ),
+                    toggle("paths", "显示所在目录", *paths),
                     toggle("preview", "允许文件预览", *preview),
+                    toggle("files", "文件搜索服务", files.enabled),
+                    toggle("all-local", "搜索全部本地磁盘", files.all_local),
                 ];
-                for (i, title) in ["桌面", "文档", "下载"].iter().enumerate() {
-                    rows.push(toggle(&format!("root-{i}"), title, files.standard[i]));
+                if !files.all_local {
+                    for (i, title) in ["桌面", "文档", "下载"].iter().enumerate() {
+                        rows.push(toggle(&format!("root-{i}"), title, files.standard[i]));
+                    }
+                    for (i, path) in files.extra.iter().enumerate() {
+                        rows.push(choice(
+                            &format!("remove-{i}"),
+                            &path.to_string_lossy(),
+                            "移出范围",
+                        ));
+                    }
+                    rows.push(choice("add-root", "添加搜索目录", "选择文件夹"));
                 }
-                for (i, path) in files.extra.iter().enumerate() {
+                for (i, path) in files.excluded.iter().enumerate() {
                     rows.push(choice(
-                        &format!("remove-{i}"),
+                        &format!("remove-excluded-{i}"),
                         &path.to_string_lossy(),
-                        "移出范围",
+                        "取消排除",
                     ));
                 }
-                rows.push(choice("add-root", "添加搜索目录", "选择文件夹"));
-                rows.push(toggle("paths", "显示所在目录", *paths));
+                rows.push(choice("add-excluded", "添加排除目录", "选择文件夹"));
                 rows
             }
             Draft::Translation(t) => {
@@ -221,18 +263,7 @@ impl State {
                 ),
                 toggle("enter-send", "回车发送", *enter_send),
             ],
-        };
-        let index = if first {
-            if matches!(draft, Draft::Layout(_) | Draft::Engine(_)) {
-                rows.iter().position(|r| r.checked).unwrap_or(0) as i32
-            } else {
-                0
-            }
-        } else {
-            ui.get_detail_selected().min(rows.len() as i32 - 1)
-        };
-        ui.set_detail_rows(ModelRc::new(VecModel::from(rows)));
-        ui.set_detail_selected(index);
+        }
     }
     pub(super) fn discard_detail(&mut self, ui: &App) {
         if self.detail.take().is_some() {
@@ -284,18 +315,43 @@ impl State {
                 files,
                 preview,
                 paths,
+                compact,
             } => match id {
+                "file-rows" => *compact = !*compact,
                 "files" => files.enabled = !files.enabled,
+                "all-local" => files.all_local = !files.all_local,
                 "paths" => *paths = !*paths,
                 "preview" => *preview = !*preview,
                 "add-root" => {
-                    if let Err(e) = Self::choose_root(ui, files) {
+                    if let Err(e) = Self::choose_root(self.workspace.host(ui), files) {
                         ui.set_detail_error(e.into())
                     }
                 }
-                _ if id.starts_with("root-") => files.standard[i - 2] = !files.standard[i - 2],
+                "add-excluded" => match window::choose_from(self.workspace.host(ui)) {
+                    Ok(Some(path)) if files.excluded.contains(&path) => {
+                        ui.set_detail_error("该目录已在排除列表中".into());
+                    }
+                    Ok(Some(path)) => files.excluded.push(path),
+                    Ok(None) => {}
+                    Err(e) => ui.set_detail_error(e.into()),
+                },
+                _ if id.starts_with("root-") => {
+                    if let Ok(index) = id[5..].parse::<usize>()
+                        && let Some(enabled) = files.standard.get_mut(index)
+                    {
+                        *enabled = !*enabled;
+                    }
+                }
                 _ if id.starts_with("remove-") => {
-                    files.extra.remove(i - 5);
+                    let (paths, index) = match id.strip_prefix("remove-excluded-") {
+                        Some(i) => (&mut files.excluded, i),
+                        None => (&mut files.extra, &id[7..]),
+                    };
+                    if let Ok(index) = index.parse::<usize>()
+                        && index < paths.len()
+                    {
+                        paths.remove(index);
+                    }
                 }
                 _ => return,
             },
@@ -325,6 +381,10 @@ impl State {
             }
         }
         self.detail_rows(ui, false);
+        if matches!(id, "add-root" | "add-excluded") {
+            self.cancel_blur();
+            ui.invoke_activate();
+        }
     }
     fn save_detail(&mut self, ui: &App) {
         let Some(draft) = self.detail.as_mut() else {
@@ -363,10 +423,17 @@ impl State {
                 files,
                 preview,
                 paths,
+                compact,
             } => {
-                self.prefs.files = files.clone();
-                let changed = self.v2.show_paths != *paths;
+                if self.prefs.files != *files {
+                    self.files.stop();
+                    self.prefs.files = files.clone();
+                }
+                let changed = self.v2.show_paths != *paths || self.v2.compact_files != *compact;
+                self.v2.compact_files = *compact;
+                ui.set_compact_files(*compact);
                 self.v2.show_paths = *paths;
+                ui.set_show_paths(*paths);
                 if ui.global::<Preview>().get_enabled() != *preview {
                     ui.global::<Preview>().set_enabled(*preview);
                     self.close_preview(ui);
@@ -412,6 +479,16 @@ impl State {
             || is(Key::LeftArrow)
             || is(Key::RightArrow)
         {
+            if (is(Key::LeftArrow) || is(Key::RightArrow))
+                && let Some(row) = rows.row_data(index as usize)
+                && row.id == "file-rows"
+            {
+                ui.set_detail_navigating(true);
+                if (row.value == "单排") != is(Key::LeftArrow) {
+                    self.detail_action(ui, "file-rows");
+                }
+                return;
+            }
             let step = if shift || is(Key::UpArrow) || is(Key::LeftArrow) {
                 -1
             } else {

@@ -4,9 +4,13 @@ use crate::App;
 
 impl State {
     pub(super) fn bind_layout(&self, ui: &App) {
+        ui.set_auto_index(self.prefs.files.auto_index);
+        ui.set_notes_enabled(self.panel.note);
         ui.set_bottom(self.panel.bottom);
         ui.set_split(self.panel.status);
         ui.set_search_hints(self.v2.search_hints);
+        ui.set_compact_files(self.v2.compact_files);
+        ui.set_show_paths(self.v2.show_paths);
         crate::platform::window::apply_frost(ui, self.v2.frost);
         self.reminders.material(ui, self.v2.frost);
         ui.set_engine(self.panel.engine.label().into());
@@ -16,6 +20,17 @@ impl State {
         } else {
             web.clone()
         };
+        let pretty = |key: &str| {
+            if cfg!(target_os = "macos") {
+                key.replace("Alt+", "⌥ ")
+                    .replace("Ctrl+", "⌘ ")
+                    .replace("Shift+", "⇧ ")
+            } else {
+                key.replace('+', " + ")
+            }
+        };
+        ui.set_cycle_shortcut(pretty(&self.v2.keys[2]).into());
+        ui.set_web_key(pretty(web).into());
         ui.set_web_shortcut(hint.into());
     }
     pub(super) fn browse(&mut self, ui: &App) {
@@ -30,6 +45,10 @@ impl State {
                 self.reveal_selection(ui, ui.get_selected());
             }
             ui.invoke_activate();
+        } else if matches!(self.page, Page::Files | Page::Translation | Page::Note)
+            && !ui.get_query().is_empty()
+        {
+            self.switch(ui, Page::Home);
         } else {
             if self.page == Page::Chat {
                 self.stash_draft(ui);
@@ -40,9 +59,8 @@ impl State {
     }
 
     pub(super) fn web(&mut self, ui: &App) {
-        if ui.get_composing()
+        if !ui.get_web_visible()
             || ui.get_tool_focus() >= 0
-            || ui.get_blank()
             || !ui.get_menu().is_empty()
             || !ui.get_inspection().is_empty()
             || !ui.get_connection().is_empty()
@@ -79,7 +97,7 @@ impl State {
             "page-apps" => p.apps = !p.apps,
             "page-files" => p.files = !p.files,
             "page-translation" => p.translation = !p.translation,
-            "page-chat" => p.chat = !p.chat,
+            "page-chat" if self.chat_available => p.chat = !p.chat,
             "page-note" => p.note = !p.note,
             _ => return false,
         }
@@ -98,6 +116,11 @@ impl State {
         if !prior.apps && self.panel.apps {
             self.refresh(false);
         }
+        if !self.panel.files {
+            self.files.stop();
+        }
+        // This is an explicit edit to the set of modes shown in settings.
+        self.temporary_apps = false;
         self.bind_layout(ui);
         self.persist_panel();
         self.reconcile_enabled(ui);

@@ -4,26 +4,58 @@ use igo_core::{AppEntry, AppKind, Catalog};
 use slint::{ComponentHandle, Model, ModelRc, VecModel, platform::Key};
 use std::{collections::HashMap, path::Path};
 
-pub(super) fn highlight(rows: &mut [Entry], query: &str) {
-    let query = query.trim().to_ascii_lowercase();
-    if query.is_empty() {
-        return;
-    }
-    // ASCII folding preserves byte boundaries in mixed CJK names.
-    let runs = |text: &str| {
-        let i = text.to_ascii_lowercase().find(&query)?;
-        let end = i + query.len();
-        Some((
-            slint::SharedString::from(&text[..i]),
-            slint::SharedString::from(&text[i..end]),
-            slint::SharedString::from(&text[end..]),
-        ))
+pub(super) fn highlight(rows: &mut [Entry], query: &str, pinyin: bool) {
+    use igo_core::files::match_span;
+    let query = query.trim();
+    let (parent, leaf) = query
+        .rsplit_once(['/', '\\', '／', '＼'])
+        .unwrap_or((query, query));
+    let parts = |text: &str, span: std::ops::Range<usize>| {
+        (
+            slint::SharedString::from(&text[..span.start]),
+            slint::SharedString::from(&text[span.clone()]),
+            slint::SharedString::from(&text[span.end..]),
+        )
     };
     for row in rows {
-        if let Some(parts) = runs(&row.label) {
-            (row.before_match, row.match_text, row.after_match) = parts;
+        let name = row.label.as_str();
+        let term = if row.file { leaf } else { query };
+        let mut hit = match_span(name, term, pinyin);
+        let mut title = name;
+        if row.file
+            && !row.folder
+            && let Some(dot) = name.rfind('.').filter(|i| *i != 0)
+            && hit.as_ref().is_none_or(|r| r.end <= dot)
+        {
+            title = &name[..dot];
+            row.extension = name[dot..].into();
+            if hit.is_none()
+                && let Some((stem, suffix)) = term.rsplit_once(['.', '。', '．'])
+                && suffix.eq_ignore_ascii_case(&name[dot + 1..])
+            {
+                hit = match_span(title, stem, pinyin);
+            }
         }
-        if row.file {
+        if hit.is_none() && row.file && term.contains(char::is_whitespace) {
+            hit = term
+                .split_whitespace()
+                .find_map(|word| match_span(title, word, pinyin));
+        }
+        if let Some(span) = hit {
+            (row.before_match, row.match_text, row.after_match) = parts(title, span);
+        } else if !row.extension.is_empty() {
+            row.before_match = title.into();
+        }
+        if row.file && !parent.is_empty() {
+            let runs = |text: &str| {
+                match_span(text, parent, false)
+                    .or_else(|| {
+                        parent
+                            .split_whitespace()
+                            .find_map(|word| match_span(text, word, false))
+                    })
+                    .map(|span| parts(text, span))
+            };
             if let Some(parts) = runs(&row.hint) {
                 (row.hint_prefix, row.hint_match, row.hint_suffix) = parts;
             }
@@ -196,6 +228,7 @@ impl State {
     pub fn update_icons(&self, ui: &App) {
         if ui.window().is_visible()
             && !ui.get_settings()
+            && !ui.get_file_mode()
             && !matches!(
                 self.page,
                 Page::Files | Page::Chat | Page::Translation | Page::Note
@@ -215,12 +248,50 @@ impl State {
         let home = self.page == Page::Home && q.trim().is_empty();
         ui.set_settings(self.page == Page::Settings);
         self.render_modes(ui);
+        if home {
+            self.intent.apps_only = false;
+        }
         ui.set_home(home);
         ui.set_app_grid(self.page == Page::All && q.trim().is_empty());
         ui.set_adding(self.page == Page::AddFavorite);
         ui.set_managing(self.page == Page::Favorites);
         ui.set_pinyin(self.prefs.search.pinyin);
         ui.set_files_enabled(self.enabled(Page::Files));
+        ui.set_translation_enabled(self.enabled(Page::Translation));
+        if !preserve {
+            ui.set_keyboard_selection(false);
+        }
+        self.cancel_probe();
+        let default_search =
+            self.page == Page::Home && !home && !ui.get_pin_writing() && !ui.get_collapsed();
+        let calculation = (default_search && !self.intent.apps_only)
+            .then(|| igo_core::calculator::calculate(&q))
+            .flatten();
+        let matches = (default_search && calculation.is_none()).then(|| {
+            self.apps
+                .search_scored(q.trim(), &self.prefs.usage, &self.prefs.search)
+        });
+        let showing_files = ui.get_file_mode();
+        if let Some(hits) = &matches
+            && !self.intent.apps_only
+            && self.enabled(Page::Files)
+            && self.want_files(ui, hits, preserve)
+        {
+            ui.set_file_mode(true);
+            self.icons.clear();
+            self.request_files(ui);
+            return;
+        }
+        if showing_files && self.page == Page::Home {
+            self.close_preview(ui);
+            self.files
+                .suspend(self.panel.files && self.prefs.files.enabled);
+            self.files.forget_selection();
+        }
+        if self.intent.comparing.is_some() {
+            self.probe_files(ui);
+        }
+        let preserve = preserve && !showing_files;
         ui.set_file_mode(self.page == Page::Files);
         if self.page == Page::Files {
             self.request_files(ui);
@@ -228,6 +299,30 @@ impl State {
         }
         ui.set_folders(false);
         ui.set_alternatives(0);
+        if let Some(answer) = calculation {
+            self.icons.clear();
+            self.lost_selection = false;
+            let (label, hint, missing) = match answer {
+                Ok(value) => (value, "Enter 复制 · Tab 继续计算", false),
+                Err(message) => (message.to_owned(), "请修改算式", true),
+            };
+            let row = Entry {
+                id: format!("calc:{q}").into(),
+                calculation: true,
+                missing,
+                label: label.into(),
+                location: q,
+                hint: hint.into(),
+                ..Default::default()
+            };
+            ui.set_busy(false);
+            ui.set_status("".into());
+            ui.set_heading("计算结果".into());
+            ui.set_rows(ModelRc::new(VecModel::from(vec![row])));
+            ui.set_selected(0);
+            ui.set_scroll(0.);
+            return;
+        }
         if self.page == Page::Note || ui.get_collapsed() {
             self.icons.clear();
             ui.set_selected(-1);
@@ -282,11 +377,17 @@ impl State {
             .flatten();
         let mut rows = if home {
             self.grid(ui)
+        } else if let Some(matches) = matches {
+            matches
+                .into_iter()
+                .enumerate()
+                .map(|(slot, (i, _))| self.row(&self.apps.entries()[i].id, slot))
+                .collect()
         } else {
             self.list(q.trim())
         };
         distinguish(&mut rows, &self.apps);
-        highlight(&mut rows, &q);
+        highlight(&mut rows, &q, self.prefs.search.pinyin);
         for i in 0..rows.len() {
             if !rows[i].folder {
                 continue;
@@ -411,10 +512,37 @@ impl State {
         self.highlight(ui, next);
     }
 
-    fn highlight(&mut self, ui: &App, next: i32) {
+    pub(super) fn hover_result(&mut self, ui: &App, next: i32) {
+        if next < 0
+            || next as usize >= ui.get_rows().row_count()
+            || ui.get_composing()
+            || !ui.get_menu().is_empty()
+            || self.files.preview.is_some()
+            || !matches!(
+                self.page,
+                Page::Home | Page::All | Page::Files | Page::AddFavorite
+            )
+        {
+            return;
+        }
+        // Do not scroll a partially visible row away from the pointer.
+        self.cancel_probe();
+        ui.set_tool_focus(-1);
+        ui.set_keyboard_selection(false);
         self.lost_selection = false;
         ui.set_selected(next);
-        if self.page == Page::Files {
+        if ui.get_file_mode() {
+            self.files.select(next);
+        }
+    }
+    fn highlight(&mut self, ui: &App, next: i32) {
+        self.cancel_probe();
+        self.choosing_result =
+            !ui.get_query().is_empty() && matches!(self.page, Page::Home | Page::Files | Page::All);
+        self.lost_selection = false;
+        ui.set_keyboard_selection((ui.get_selected() - next).abs() <= 4);
+        ui.set_selected(next);
+        if ui.get_file_mode() {
             self.sync_preview(ui);
         }
         self.reveal_selection(ui, next);
@@ -594,6 +722,40 @@ fn origin<'a>(a: &AppEntry, others: impl Iterator<Item = &'a AppEntry>) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlight_preserves_file_extension_and_the_full_action_target() {
+        let label = "研究中心二期工程_实验室设备_采购合同_终稿.PDF";
+        for (query, matched, ext) in [
+            ("", "", ".PDF"),
+            ("cght", "采购合同", ".PDF"),
+            ("caigouhetong.pdf", "采购合同", ".PDF"),
+            (".pdf", ".PDF", ""),
+            ("项目/设备", "设备", ".PDF"),
+            ("项目 合同 .pdf", "合同", ".PDF"),
+        ] {
+            let mut rows = [Entry {
+                file: true,
+                id: "immutable".into(),
+                label: label.into(),
+                hint: "工作/项目".into(),
+                ..Default::default()
+            }];
+            highlight(&mut rows, query, true);
+            let row = &rows[0];
+            assert_eq!(row.id, "immutable");
+            assert_eq!(row.label, label);
+            assert_eq!(row.match_text, matched);
+            assert_eq!(row.extension, ext);
+            assert_eq!(
+                format!(
+                    "{}{}{}{}",
+                    row.before_match, row.match_text, row.after_match, row.extension
+                ),
+                label
+            );
+        }
+    }
     fn shortcut(id: &str, source: &str) -> AppEntry {
         AppEntry {
             id: id.into(),

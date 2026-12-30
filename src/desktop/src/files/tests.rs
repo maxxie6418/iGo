@@ -68,7 +68,18 @@ impl Drop for Fixture {
                 .to_string_lossy()
                 .starts_with("igo-files-worker-")
         );
-        fs::remove_dir_all(&self.base).unwrap();
+        // Worker drop is asynchronous. A watcher can still be releasing its
+        // verified Windows directory handles when the fixture goes away.
+        for attempt in 0..100 {
+            match fs::remove_dir_all(&self.base) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(e) if attempt < 99 && matches!(e.raw_os_error(), Some(32 | 145)) => {
+                    thread::sleep(Duration::from_millis(10))
+                }
+                Err(e) => panic!("fixture cleanup failed: {e}"),
+            }
+        }
     }
 }
 
@@ -95,6 +106,39 @@ fn stop(worker: Worker, rx: Receiver<Update>) {
             _ => panic!("file session retained its callback after cancellation"),
         }
     }
+}
+
+#[test]
+fn blank_queries_warm_and_refresh_the_index_without_disclosing_results() {
+    let f = Fixture::new();
+    fs::write(f.roots[0].join("report.txt"), []).unwrap();
+    fs::write(f.roots[1].join("report.PDF"), []).unwrap();
+    fs::create_dir(f.roots[0].join("report")).unwrap();
+    let (worker, rx) = f.start();
+    let blank = |u: &Update| {
+        assert!(u.hits.is_empty());
+        assert_eq!((u.count, u.alternatives), (0, 0));
+        !u.busy
+    };
+    worker.query(1, String::new(), FileScope::All);
+    wait(&rx, 1, blank);
+    f.wait_cache();
+    worker.query(2, "report".into(), FileScope::Pdf);
+    let pdf = wait(&rx, 2, |u| !u.busy);
+    assert_eq!(pdf.count, 1);
+    assert!(pdf.hits[0].hit.path.ends_with("report.PDF"));
+    assert!(!pdf.hits[0].modified.is_empty());
+
+    worker.query(3, String::new(), FileScope::Pdf);
+    wait(&rx, 3, blank);
+    worker.query(4, " \t　".into(), FileScope::Folders);
+    wait(&rx, 4, blank);
+    worker.refresh();
+    wait(&rx, 4, |u| !blank(u));
+    wait(&rx, 4, blank);
+    worker.query(5, "report".into(), FileScope::All);
+    assert_eq!(wait(&rx, 5, |u| !u.busy).count, 3);
+    stop(worker, rx);
 }
 
 #[test]
@@ -216,10 +260,21 @@ fn coalesces_changes_and_releases_watchers() {
     );
     fs::rename(&b, test.roots[1].join("已归档")).unwrap();
     wait(&rx, 51, |u| !u.busy && u.count == 0);
+    // An unrelated change must not produce a progress/empty pair either.
+    fs::write(test.roots[0].join("unrelated.txt"), []).unwrap();
     fs::create_dir(&b).unwrap();
-    wait(&rx, 51, |u| !u.busy && u.count == 1);
+    wait(&rx, 51, |u| {
+        assert!(
+            !u.busy,
+            "live changes must not replace an empty result with scan progress"
+        );
+        u.count == 1
+    });
     fs::remove_dir(&b).unwrap();
-    wait(&rx, 51, |u| !u.busy && u.count == 0);
+    wait(&rx, 51, |u| {
+        assert!(!u.busy, "removing a match must not report a full scan");
+        u.count == 0
+    });
     worker.refresh();
     wait(&rx, 51, |u| u.busy);
     wait(&rx, 51, |u| !u.busy);
@@ -266,7 +321,7 @@ fn cached_name_keeps_actual_case_after_a_case_only_rename() {
     let q = Query {
         serial: 1,
         text: "REPORT".into(),
-        folders: false,
+        scope: FileScope::All,
         revision: 0,
     };
     let updated = answer(
@@ -366,11 +421,11 @@ fn verified_rows_refill_after_sixty_stale_candidates_and_hide_private_counts() {
     fs::write(&file, b"").unwrap();
     p.index.add(root, "probe-file.txt", false);
     let signal = Signal::default();
-    let query = |p: &Partition, folders| {
+    let query = |p: &Partition, folders: bool| {
         let q = Query {
             serial: 1,
             text: "probe".into(),
-            folders,
+            scope: folders.into(),
             revision: 0,
         };
         answer(
@@ -434,4 +489,315 @@ fn rejects_outside_parents_and_cancelled_publish() {
         fs::read_dir(test.cache.parent().unwrap()).unwrap().count(),
         1
     );
+}
+
+#[test]
+fn all_local_respects_exclusions_across_watch_refresh_restart_and_disk_removal() {
+    let f = Fixture::new();
+    let a = f.roots[0].clone();
+    let b = f.roots[1].clone();
+    let secret = a.join("excluded");
+    let sibling = a.join("excluded-other");
+    fs::create_dir_all(&secret).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    fs::write(secret.join("secret-probe.md"), []).unwrap();
+    fs::write(sibling.join("first-probe.md"), []).unwrap();
+    fs::write(b.join("second-probe.md"), []).unwrap();
+    let disks = Arc::new(std::sync::Mutex::new(f.roots.clone()));
+    let start = |blocked: Vec<PathBuf>| {
+        let sources = disks.clone();
+        let (tx, rx) = mpsc::channel();
+        let config = FilePreferences {
+            all_local: true,
+            standard: [false; 3],
+            extra: vec![sibling.clone()],
+            excluded: blocked,
+            ..Default::default()
+        };
+        let worker = Worker::with_sources(
+            f.cache.clone(),
+            config,
+            |_| panic!("unexpected default folder"),
+            move || (sources.lock().unwrap().clone(), false),
+            move |u| {
+                let _ = tx.send(u);
+            },
+        );
+        (worker, rx)
+    };
+    let (worker, rx) = start(vec![secret.clone()]);
+    worker.query(1, "probe".into(), FileScope::Text);
+    let u = wait(&rx, 1, |u| !u.busy);
+    assert_eq!(u.count, 2);
+    assert_eq!(u.roots, f.roots);
+    let signal = Signal {
+        all_local: true,
+        excluded: vec![secret.clone()],
+        ..Default::default()
+    };
+    let start_time = Instant::now();
+    while snapshot::load(&f.cache, &f.roots, &signal).is_err() {
+        assert!(start_time.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(15));
+    }
+    let cache: Vec<u8> = fs::read_dir(f.cache.parent().unwrap())
+        .unwrap()
+        .flat_map(|entry| fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+    assert!(
+        !cache
+            .windows(b"secret-probe".len())
+            .any(|v| v == b"secret-probe")
+    );
+    assert!(snapshot::load(&f.cache, &f.roots, &Signal::default()).is_err());
+    // Create a populated directory outside the search roots, then move it
+    // into, across and finally out of the visible scope.
+    let next = f.base.join("incoming");
+    fs::create_dir_all(next.join("inner")).unwrap();
+    fs::write(next.join("inner/probe-new.md"), []).unwrap();
+    fs::rename(&next, a.join("入库")).unwrap();
+    wait(&rx, 1, |u| !u.busy && u.count == 3);
+    fs::rename(a.join("入库"), b.join("归档")).unwrap();
+    let moved = wait(&rx, 1, |u| {
+        !u.busy
+            && u.count == 3
+            && u.hits
+                .iter()
+                .any(|h| h.hit.path.starts_with(b.join("归档")))
+    });
+    assert!(
+        !moved
+            .hits
+            .iter()
+            .any(|h| h.hit.path.starts_with(a.join("入库")))
+    );
+    fs::rename(b.join("归档"), secret.join("hidden")).unwrap();
+    wait(&rx, 1, |u| !u.busy && u.count == 2);
+    *disks.lock().unwrap() = vec![a.clone()];
+    worker.refresh();
+    wait(&rx, 1, |u| {
+        !u.busy && u.count == 1 && u.roots == [a.clone()]
+    });
+    stop(worker, rx);
+    fs::write(a.join("offline-probe.md"), []).unwrap();
+    let (worker, rx) = start(vec![secret.clone()]);
+    worker.query(2, "probe".into(), FileScope::All);
+    let cached = wait(&rx, 2, |u| !u.busy);
+    let after = if cached.count == 2 {
+        cached
+    } else {
+        worker.refresh();
+        wait(&rx, 2, |u| !u.busy && u.count == 2)
+    };
+    assert_eq!(after.count, 2);
+    assert!(!after.hits.iter().any(|h| h.hit.path.starts_with(&secret)));
+    stop(worker, rx);
+    let (worker, rx) = start(vec![]);
+    worker.query(3, "probe".into(), FileScope::All);
+    assert_eq!(wait(&rx, 3, |u| !u.busy).count, 4);
+    stop(worker, rx);
+}
+
+#[test]
+fn aborted_delta_keeps_prior_generation_until_reconciliation() {
+    let f = Fixture::new();
+    let root = &f.roots[0];
+    let good = root.join("kept");
+    fs::create_dir(&good).unwrap();
+    fs::write(good.join("new.md"), []).unwrap();
+    let mut index = Index::default();
+    index.add(&good, "new.md", false);
+    let old = Arc::new(index);
+    let mut p = Partition {
+        dirty: true,
+        index: Segments(vec![old.clone()]),
+        changes: vec![root.join("gone/file.txt"), good.join("new.md")],
+        ..Default::default()
+    };
+    let signal = Signal::default();
+    let run = |p: &mut Partition| {
+        scan::round(
+            std::slice::from_ref(root),
+            std::slice::from_mut(p),
+            &signal,
+            |_, _| {},
+        )
+    };
+    assert!(!run(&mut p));
+    assert!(p.retry_full && Arc::ptr_eq(&old, &p.index.0[0]));
+    p.dirty = true;
+    p.retry_full = false;
+    assert!(run(&mut p));
+    assert_eq!(p.index.iter().map(Index::len).sum::<usize>(), 2);
+    assert!(p.retry_after.unwrap() > Instant::now());
+}
+
+#[test]
+fn a_change_at_the_root_does_not_rebuild_unrelated_subtrees() {
+    let f = Fixture::new();
+    let root = &f.roots[0];
+    let folder = root.join("preserved");
+    fs::create_dir(&folder).unwrap();
+    let mut old = Index::default();
+    old.add(&folder, "keep.txt", false);
+    let old = Arc::new(old);
+    let new_file = root.join("新增.md");
+    fs::write(&new_file, []).unwrap();
+    let mut p = Partition {
+        dirty: true,
+        index: Segments(vec![old.clone()]),
+        changes: vec![new_file],
+        ..Default::default()
+    };
+    let signal = Signal::default();
+    assert!(scan::round(
+        std::slice::from_ref(root),
+        std::slice::from_mut(&mut p),
+        &signal,
+        |_, _| {}
+    ));
+    assert!(Arc::ptr_eq(&old, &p.index.0[0]));
+    assert_eq!(p.index.iter().map(Index::len).sum::<usize>(), 3);
+    assert!(
+        scan::affected(
+            root,
+            vec![folder.join("ignore")],
+            std::slice::from_ref(&folder)
+        )
+        .is_none()
+    );
+    assert_eq!(
+        scan::affected(root, vec![f.roots[1].clone()], &[]),
+        Some(vec![])
+    );
+    assert_eq!(scan::affected(root, vec![], &[]), Some(vec![]));
+}
+
+#[test]
+fn maintenance_without_a_search_can_pause_and_still_serve_queries() {
+    let f = Fixture::new();
+    fs::write(f.roots[0].join("sample.txt"), []).unwrap();
+    let (worker, rx) = f.start();
+    worker.warm_up();
+    wait(&rx, 0, |v| !v.busy);
+    let p = worker.progress();
+    assert_eq!(p.roots.len(), 2);
+    assert_eq!(p.roots[0].count, 1);
+    worker.pause(true);
+    fs::write(f.roots[0].join("sample2.txt"), []).unwrap();
+    worker.refresh();
+    wait(&rx, 0, |v| v.busy);
+    assert!(worker.progress().paused);
+    worker.search(3, "sample".into(), FileScope::All);
+    assert_eq!(wait(&rx, 3, |_| true).count, 1);
+    worker.pause(false);
+    wait(&rx, 3, |v| !v.busy && v.count == 2);
+    assert_eq!(worker.progress().roots[0].count, 2);
+    stop(worker, rx);
+}
+
+#[test]
+fn journal_positions_require_same_volume_epoch_and_continuity() {
+    let stamp = Cursor {
+        device: "volume-a".into(),
+        journal: 8,
+        next: 101,
+    };
+    let mut end = stamp.clone();
+    assert!(stamp.continues(&end));
+    end.next += 1;
+    assert!(stamp.continues(&end));
+    assert!(!end.continues(&stamp));
+    end.journal += 1;
+    assert!(!stamp.continues(&end));
+    end = stamp.clone();
+    end.device = "volume-b".into();
+    assert!(!stamp.continues(&end));
+    end.next = 0;
+    assert!(!end.continues(&end));
+}
+
+#[test]
+fn parallel_walk_preserves_order_and_cancels_queued_work() {
+    let f = Fixture::new();
+    let root = &f.roots[0];
+    for i in 0..20 {
+        let dir = root.join(format!("branch{i}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("probe.txt"), []).unwrap();
+    }
+    let probe = || {
+        let mut rows = Vec::new();
+        parallel::walk(root, &Signal::default(), |p, n, d| {
+            rows.push((p.join(n), d))
+        })
+        .unwrap();
+        rows
+    };
+    let rows = probe();
+    assert_eq!(rows.len(), 40);
+    assert_eq!(rows, probe());
+    let signal = Signal::default();
+    let result = parallel::walk(root, &signal, |_, _, d| {
+        if !d {
+            signal.stop.store(true, Ordering::Release);
+        }
+    });
+    assert!(result.is_err());
+}
+
+#[test]
+fn verified_volume_cache_skips_startup_walk_but_f5_reconciles_offline_changes() {
+    let f = Fixture::new();
+    let root = &f.roots[0];
+    fs::write(root.join("old-sample.txt"), []).unwrap();
+    fs::write(root.join("offline-sample.txt"), []).unwrap();
+    let mut index = Segments::default();
+    index.add(root, "old-sample.txt", false);
+    index.add(root, "deleted-sample.txt", false);
+    let signal = Arc::new(Signal {
+        all_local: true,
+        ..Default::default()
+    });
+    let stamp = maintenance::now();
+    let mut saver = snapshot::Saver::default();
+    let parts = [Partition {
+        index,
+        fingerprint: Some(123),
+        checked_at: stamp,
+        ..Default::default()
+    }];
+    assert!(saver.start(&f.cache, std::slice::from_ref(root), &parts, &signal));
+    drop(saver);
+    for manual in [false, true] {
+        let (tx, rx) = mpsc::channel();
+        let disks = vec![root.clone()];
+        let worker = Worker::with_sources(
+            f.cache.clone(),
+            FilePreferences {
+                all_local: true,
+                auto_index: true,
+                engine: crate::storage::IndexEngine::Standard,
+                ..Default::default()
+            },
+            |_| panic!(),
+            move || (disks.clone(), false),
+            move |u| {
+                let _ = tx.send(u);
+            },
+        );
+        worker.query(1, "sample".into(), FileScope::All);
+        let v = wait(&rx, 1, |u| !u.busy);
+        assert_eq!(worker.signal.walks.load(Ordering::Acquire), 0);
+        assert_eq!(v.count, 1);
+        assert_eq!(v.hits[0].hit.path, root.join("old-sample.txt"));
+        assert!(worker.progress().roots[0].pending_check);
+        if manual {
+            worker.refresh();
+            wait(&rx, 1, |u| !u.busy && u.count == 2);
+            assert_eq!(worker.signal.walks.load(Ordering::Acquire), 1);
+            assert!(!worker.progress().roots[0].pending_check);
+        }
+        stop(worker, rx);
+    }
 }

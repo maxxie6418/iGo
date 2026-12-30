@@ -46,6 +46,18 @@ fn key_state(
 
 impl State {
     pub(super) fn setup(&mut self, ui: &App, cloud: bool) {
+        if !self.workspace.embedded() {
+            self.open_workspace(ui, 7);
+            self.workspace_action(
+                ui,
+                if cloud {
+                    "cloud-config"
+                } else {
+                    "model-config"
+                },
+            );
+            return;
+        }
         self.change(ui, Page::Settings);
         self.category = 4;
         self.settings_rows(ui);
@@ -125,7 +137,11 @@ impl State {
         if self.page != Page::Settings {
             return;
         }
-        let chat = ui.get_connection() == "chat-prompt";
+        let chat = match ui.get_connection().as_str() {
+            "translation-prompt" => false,
+            "chat-prompt" if self.chat_available => true,
+            _ => return,
+        };
         if let Err(message) = self.prefs.tools.set_prompt(chat, &ui.get_prompt_text()) {
             ui.set_config_error(message.into());
             return;

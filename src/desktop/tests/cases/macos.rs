@@ -15,7 +15,11 @@ fn snapshot(ui: &App, label: &str) {
             .chunks_exact(4)
             .nth((frame.width() * (frame.height() / 2) + frame.width() / 2) as usize)
             .unwrap();
-        assert_eq!(center[3], 173, "V2 panel tint must preserve alpha");
+        assert_eq!(
+            center[3],
+            ui.global::<Palette>().get_frost_fill().alpha(),
+            "The panel must preserve its tint alpha"
+        );
     }
     let path = std::path::Path::new(&dir).join(format!("{label}.png"));
     image::save_buffer(
@@ -61,6 +65,7 @@ pub(super) fn verify(
     let hide = if keep { "native-hide" } else { "toggle" };
     let mut anchor = None;
     let mut icon_waits = 0;
+    let mut icons_before_detach = None;
     let mut checked_english = false;
     let mut resize_cycles = 5;
     let check_transition = |ui: &App| {
@@ -265,6 +270,8 @@ pub(super) fn verify(
                     assert!(ui.get_folders());
                     assert_eq!(ui.get_query(), "report");
                     ui.invoke_command("files".into());
+                    assert!(ui.get_folders());
+                    ui.invoke_command("mixed".into());
                     assert!(!ui.get_folders());
                     ui.invoke_command("clear".into());
                     ui.invoke_command("apps".into());
@@ -300,8 +307,7 @@ pub(super) fn verify(
                 12 => {
                     assert!(ui.get_translating() && ui.get_query().is_empty());
                     press(&ui, Key::Tab);
-                    assert!(ui.get_chatting());
-                    press(&ui, Key::Tab);
+                    assert!(!ui.get_chatting());
                     assert!(ui.get_noting(), "{}", ui.get_note_error());
                     ui.invoke_command("note-next".into());
                     assert!(ui.get_home() && ui.get_blank());
@@ -400,7 +406,7 @@ pub(super) fn verify(
                 21 => {
                     assert!(ui.get_noting());
                     ui.invoke_command("note-tools".into());
-                    assert_eq!(ui.get_tool_focus(), 4);
+                    assert_eq!(ui.get_tool_focus(), 3);
                     press(&ui, Key::Return);
                     assert_eq!(ui.get_tool_focus(), -1);
                     ui.invoke_action("format".into(), "bold".into());
@@ -472,7 +478,8 @@ pub(super) fn verify(
                 }
                 29 => ui.invoke_command("show".into()),
                 30 => {
-                    assert!(ui.get_file_mode() && ui.get_blank());
+                    super::check_file_tips(&ui);
+                    snapshot(&ui, "file-tips");
                     assert_eq!(ui.get_result_stride(), 42.);
                     assert_eq!(ui.get_result_top() * 2. + 7. * ui.get_result_stride(), 302.);
                     ui.invoke_command("settings".into());
@@ -499,9 +506,12 @@ pub(super) fn verify(
                     compose(&ui, "：置顶", true);
                     assert!(ui.get_note_pin_input());
                     ui.invoke_command("clear".into());
-                    compose(&ui, "再读", true);
+                    compose(&ui, ":再读", true);
+                    assert!(ui.get_note_pin_input());
+                    press(&ui, Key::Return);
+                    assert!(ui.get_note_pinned());
+                    assert_eq!(ui.get_pin_label(), "再读");
                     assert!(!ui.get_note_pin_input());
-                    click_at(&ui, 577., 30.);
                     assert!(ui.get_query().is_empty());
                     assert_eq!(ui.get_note_count(), 12);
                     click_at(&ui, 60., 76.);
@@ -510,10 +520,12 @@ pub(super) fn verify(
                     ui.invoke_command("alarm:1:5".into());
                     assert!(ui.get_note_reminded());
                     assert!(!ui.get_reminder_countdown().is_empty());
+                    icons_before_detach = Some(controller.fixture_icons());
                     ui.invoke_command("note-detach".into());
                 }
                 37 => {
                     assert!(ui.get_detached(), "{}", ui.get_note_error());
+                    assert_eq!(Some(controller.fixture_icons()), icons_before_detach);
                     controller.insert_note(&ui, "一遍");
                     assert_eq!(ui.get_note_count(), 14);
                     assert!(ui.get_note_reminded());
@@ -522,6 +534,7 @@ pub(super) fn verify(
                     controller.fixture_dock(&ui);
                     ui.invoke_command("desk-peek".into());
                     controller.check_peek();
+                    assert_eq!(Some(controller.fixture_icons()), icons_before_detach);
                 }
                 39 => {
                     ui.invoke_command("desk-fold".into());
@@ -530,6 +543,7 @@ pub(super) fn verify(
                 40 => {
                     ui.invoke_command("desk-merge".into());
                     assert!(!ui.get_detached() && ui.get_noting());
+                    assert_eq!(Some(controller.fixture_icons()), icons_before_detach);
                     assert_eq!(ui.get_note_count(), 14);
                     assert!(ui.get_note_reminded());
                     ui.invoke_command("native-hide".into());
@@ -557,6 +571,10 @@ pub(super) fn verify(
                     press(&ui, Key::Escape);
                     assert_eq!(ui.get_note_count(), 14);
                     assert!(!ui.get_note_reminded());
+                    assert_eq!(ui.get_pin_label(), "再读一遍");
+                    assert!(ui.get_pinned_line() >= 0);
+                    ui.invoke_command("unpin".into());
+                    assert_eq!(ui.get_pinned_line(), -1);
                     ui.invoke_command("apps".into());
                     controller.fixture_home(&ui);
                     if ui.get_collapsed() {click_at(&ui,30.,30.);}
@@ -579,15 +597,18 @@ pub(super) fn verify(
                     snapshot(&ui,"filled");
                     ui.invoke_command("chat".into());
                 }
-                50 => {
+                50 if ui.get_chatting() => {
                     snapshot(&ui, "chat-welcome");
                     compose(&ui,"帮我把这条通知写得更自然：明天 10 点开评审会，请准时参加。",true);
                     let id = controller.fixture_stream_start(&ui);
                     controller.fixture_stream_update(&ui, id, Some("发到团队群里，可以这样写：\n\n大家好，明天上午 10 点我们一起过一下方案，欢迎带着问题来讨论。明天见！\n\n如果是日历邀请，可以再短一点：\n明天上午 10 点开评审会，请大家准时参加，谢谢！"));
                     controller.fixture_stream_update(&ui, id, None);
                 }
+                50 => assert!(ui.get_home() && !ui.get_chatting()),
                 51 => {
-                    snapshot(&ui,"chat-one");
+                    if ui.get_chatting() {
+                        snapshot(&ui,"chat-one");
+                    }
                     ui.invoke_command("settings".into());
                     edit_options(&ui,"layout",&["layout-2"]);
                     press(&ui,Key::Escape);
@@ -612,17 +633,18 @@ pub(super) fn verify(
         println!("Mac hotkey registration passed");
     }
     println!(
-        "Mac window, app grid, search, settings, default position, restore on/off, preview, toolbar, note, hidden reminder and snooze, dock preview, detach and merge, all 31 mode combinations and Quit passed. Calculator={launch}, dictionary={dictionary}"
+        "Mac window, app grid, search, settings, default position, restore on/off, preview, toolbar, note, hidden reminder and snooze, dock preview, detach and merge, all 15 mode combinations and Quit passed. Calculator={launch}, dictionary={dictionary}"
     );
     Ok(())
 }
 
-// Exercise every nonempty set, including all four defaults other than apps.
+// Exercise every nonempty set of publicly available modes.
 // Enabling before disabling prevents a transient empty set between masks.
 fn verify_combinations(ui: &App) {
-    let names = ["apps", "files", "translation", "chat", "note"];
-    let mut current = 31u32;
-    for mask in 1..=31u32 {
+    let names = ["apps", "files", "translation", "note"];
+    let all = (1u32 << names.len()) - 1;
+    let mut current = all;
+    for mask in 1..=all {
         ui.invoke_command("settings".into());
         ui.invoke_action("category".into(), "3".into());
         for enabled in [true, false] {

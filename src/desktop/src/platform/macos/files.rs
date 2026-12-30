@@ -2,6 +2,8 @@
 //! recheck scope. Only the directory picker belongs to the UI thread.
 #[path = "../files/preview.rs"]
 pub mod preview;
+#[path = "files/roots.rs"]
+mod roots;
 #[path = "files/scope.rs"]
 mod scope;
 #[path = "files/shell.rs"]
@@ -12,9 +14,11 @@ mod tests;
 #[path = "files/watch.rs"]
 mod watch;
 
-pub use scope::{Checks, Identity, normalize};
+pub use roots::local_roots;
+pub use scope::{Checks, Identity, covers, excluded as is_excluded, normalize};
 pub use shell::{can_open, choose, defaults, open_checked};
 pub use watch::Watcher;
+pub(crate) use watch::{checkpoint, replay};
 
 use scope::{NoDownload, UNAVAILABLE};
 use std::{
@@ -23,6 +27,26 @@ use std::{
     os::fd::{AsRawFd, IntoRawFd},
     path::{Path, PathBuf},
 };
+
+pub fn reader_count(_root: &Path) -> usize {
+    1
+}
+pub fn can_descend(root: &Path, dir: &Path) -> bool {
+    let Some(_guard) = NoDownload::enter() else {
+        return false;
+    };
+    let device = |path: &Path| {
+        scope::open(path, true)
+            .and_then(|(_, file)| Identity::read(&file))
+            .map(|id| id.device)
+    };
+    !shell::bundle(dir) && device(root).is_some_and(|id| Some(id) == device(dir))
+}
+pub fn root_stamp(path: &Path) -> Option<String> {
+    let _guard = NoDownload::enter()?;
+    let (_, file) = scope::open(path, true)?;
+    Some(Identity::read(&file)?.stamp())
+}
 
 // Read the verified directory descriptor, not its potentially replaced name.
 struct Directory(*mut libc::DIR);
@@ -66,31 +90,52 @@ impl Drop for Directory {
     }
 }
 
+#[cfg(test)]
 pub fn scan(
     roots: &[PathBuf],
+    visit: impl FnMut(&Path, &str, bool),
+    cancel: impl Fn() -> bool,
+) -> Result<usize, String> {
+    scan_filtered(roots, &[], true, visit, cancel)
+}
+
+pub fn scan_filtered(
+    roots: &[PathBuf],
+    excluded: &[PathBuf],
+    recursive: bool,
     mut visit: impl FnMut(&Path, &str, bool),
     cancel: impl Fn() -> bool,
 ) -> Result<usize, String> {
     let _policy = NoDownload::enter().ok_or(UNAVAILABLE)?;
     let mut skipped = 0;
     let mut paths = Vec::new();
+    let mut blocked = crate::storage::private_dirs();
+    blocked.extend_from_slice(excluded);
     for root in roots {
+        if cancel() {
+            return Err("扫描已取消".into());
+        }
+        if shell::bundle(root) || is_excluded(root, &blocked) {
+            continue;
+        }
         match normalize(root) {
-            Ok(path) => paths.push(path),
+            Ok(path) if !is_excluded(&path, &blocked) => paths.push(path),
+            Ok(_) => (),
             Err(_) => skipped += 1,
         }
     }
-    if paths.is_empty() && !roots.is_empty() {
+    if paths.is_empty() && skipped != 0 {
         return Err(UNAVAILABLE.into());
     }
     paths.sort();
+    paths.dedup();
     let mut covered: Vec<PathBuf> = vec![];
-    let private = crate::storage::private_dirs();
     for root in paths {
-        if covered.iter().any(|p| root.starts_with(p)) {
+        if recursive && covered.iter().any(|p| covers(p, &root)) {
             continue;
         }
         let mut pending = vec![root.clone()];
+        let mut root_device = None;
         while let Some(path) = pending.pop() {
             if cancel() {
                 return Err("扫描已取消".into());
@@ -105,6 +150,10 @@ pub fn scan(
                 continue;
             };
             let device = Identity::read(&file).ok_or(UNAVAILABLE)?.device;
+            if *root_device.get_or_insert(device) != device {
+                skipped += 1;
+                continue;
+            }
             let Some(mut dir) = Directory::new(file) else {
                 if path == root {
                     return Err(UNAVAILABLE.into());
@@ -159,12 +208,14 @@ pub fn scan(
                     libc::S_IFDIR => true,
                     _ => continue,
                 };
-                if folder {
+                if folder || !excluded.is_empty() {
                     let child = path.join(text);
-                    if scope::excluded(&child, &private) {
+                    // The Data volume is already visible through the startup
+                    // filesystem's firmlinks. Do not visit its second view.
+                    if child == Path::new("/System/Volumes") || is_excluded(&child, &blocked) {
                         continue;
                     }
-                    if !shell::bundle(&child) {
+                    if folder && recursive && !shell::bundle(&child) {
                         pending.push(child);
                     }
                 }
@@ -174,4 +225,21 @@ pub fn scan(
         covered.push(root);
     }
     Ok(skipped)
+}
+
+#[derive(Default)]
+pub(crate) struct IdleReader {
+    _private: (),
+}
+impl IdleReader {
+    pub fn release(&mut self) {}
+    pub fn read(
+        &mut self,
+        path: &Path,
+        excluded: &[PathBuf],
+        visit: impl FnMut(&Path, &str, bool),
+        cancel: impl Fn() -> bool,
+    ) -> Result<usize, String> {
+        scan_filtered(&[path.to_owned()], excluded, false, visit, cancel)
+    }
 }

@@ -20,7 +20,14 @@ done
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$root/src"
 identifier=local.igo.rewrite
-output="$root/releases/iGo.app"
+# The release packager supplies a fresh, private directory. A lite build must
+# never replace the developer's local bundle (which may include a dictionary).
+destination=${IGO_MAC_PACKAGE_DIR:-"$root/releases"}
+output="$destination/iGo.app"
+if [[ -n ${IGO_MAC_PACKAGE_DIR:-} ]]; then
+    [[ $destination == /* && -d "$destination" && ! -e "$output" && ! -L "$output" ]] ||
+        fail "打包需要独立的空应用路径。"
+fi
 dictionary="$root/.tmp/dictionary"
 if [[ $edition == dictionary && ! -e "$dictionary/zh-en.isd" && ! -L "$dictionary/zh-en.isd" ]]; then
     /usr/bin/python3 "$root/src/scripts/Build-Dictionary.py"
@@ -48,9 +55,9 @@ else
     lipo "$binary" -verify_arch arm64
 fi
 
-[[ ! -L "$root/releases" ]] || fail "releases 不能是符号链接。"
-mkdir -p "$root/releases"
-stage=$(mktemp -d "$root/releases/.igo-build.XXXXXXXX")
+[[ ! -L "$destination" ]] || fail "输出目录不能是符号链接。"
+mkdir -p "$destination"
+stage=$(mktemp -d "$destination/.igo-build.XXXXXXXX")
 cleanup() {
     if [[ -d "$stage/previous.app" && ! -e "$output" ]]; then
         mv "$stage/previous.app" "$output" || return 1
@@ -105,7 +112,7 @@ cat >"$contents/Info.plist" <<PLIST
     <key>CFBundleIconFile</key><string>iGo.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${version%%[-+]*}</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleVersion</key><string>${version%%[-+]*}</string>
     <key>IGoVersion</key><string>$version</string>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>en</string></array>

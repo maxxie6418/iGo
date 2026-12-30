@@ -21,6 +21,18 @@ pub(super) struct Note {
 }
 
 impl State {
+    // The toolbar follows the caret. The document decoration follows the
+    // persisted paragraph, including when another paragraph is selected.
+    pub(super) fn show_note_pin(&self, ui: &App, pin: Option<usize>, selected: usize) {
+        let active = pin == Some(selected);
+        ui.set_note_pinned(active);
+        ui.set_pinned_line(pin.map_or(-1, |i| i as i32));
+        self.note.editor.set_pin(pin);
+        if let Some(desk) = &self.note.desk {
+            desk.set_pinned(active);
+        }
+    }
+
     pub(super) fn desk_window(&self) -> Option<&slint::Window> {
         self.note.desk.as_ref().map(|desk| desk.window())
     }
@@ -133,7 +145,6 @@ impl State {
             self.sync_marks(ui);
             ui.set_note_active(self.note.editor.active());
             if let Some(desk) = &self.note.desk {
-                desk.set_pinned(ui.get_note_pinned());
                 desk.set_reminded(ui.get_note_reminded());
                 #[cfg(not(windows))]
                 if self.page == Page::Note && ui.window().is_visible() {
@@ -145,7 +156,12 @@ impl State {
                         .map(|r| r.1.as_str())
                         .collect::<Vec<_>>()
                         .join("\n");
-                    ui.set_desk_preview(preview.chars().take(1400).collect::<String>().into());
+                    let preview = preview.chars().take(1400).collect::<String>();
+                    let lines = preview
+                        .split('\n')
+                        .map(slint::SharedString::from)
+                        .collect::<Vec<_>>();
+                    ui.set_desk_preview(slint::ModelRc::new(slint::VecModel::from(lines)));
                 }
             }
             ui.set_note_count(self.note.editor.length().min(i32::MAX as usize) as i32);
@@ -199,7 +215,6 @@ impl State {
     pub(super) fn note_format(&mut self, ui: &App, op: &str) {
         if self.special_format(ui, op) {
             if let Some(desk) = &self.note.desk {
-                desk.set_pinned(ui.get_note_pinned());
                 desk.set_reminded(ui.get_note_reminded());
             }
             return;
@@ -249,13 +264,17 @@ impl State {
         self.note.dirty = false;
         Ok(())
     }
+    pub(super) fn snapshot_for_exit(&mut self) -> Result<(), String> {
+        if self.note.shown || self.note.dirty {
+            self.enqueue_note()?;
+        }
+        Ok(())
+    }
     pub(super) fn flush_note_on_exit(&mut self) {
         self.note.pending.stop();
         #[cfg(windows)]
         self.note.editor.finish_input();
-        if (self.note.shown || self.note.dirty)
-            && let Err(e) = self.enqueue_note()
-        {
+        if let Err(e) = self.snapshot_for_exit() {
             crate::platform::error(&e);
         }
     }
@@ -287,7 +306,7 @@ impl State {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 impl super::Controller {
     #[allow(dead_code)]
     pub fn note_lines(&self) -> Vec<String> {

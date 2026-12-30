@@ -13,7 +13,16 @@ pub(super) fn verify(ui: &App) {
     assert!(platform::web::take_test_url().is_none());
     compose(ui, "茶&水", true);
     assert_eq!(ui.get_desired(), 426.);
-    assert_eq!(ui.get_body_top(), 60.);
+    // 无应用命中时展示文件工具栏，但不切换用户选择的模式。
+    assert_eq!(ui.get_mode(), "apps");
+    assert!(ui.get_file_mode() && ui.get_web_visible());
+    assert_eq!(ui.get_body_top(), 92.);
+    click_at(ui, 613., 30.);
+    assert_eq!(
+        platform::web::take_test_url().as_deref(),
+        Some("https://www.google.com/search?q=%E8%8C%B6%26%E6%B0%B4")
+    );
+    assert_eq!(ui.get_query(), "茶&水");
     web();
     assert_eq!(
         platform::web::take_test_url().as_deref(),
@@ -21,6 +30,7 @@ pub(super) fn verify(ui: &App) {
     );
     compose(ui, "zh", false);
     assert!(ui.get_composing());
+    assert!(!ui.get_web_visible() && !ui.get_media_visible() && !ui.get_translate_visible());
     ui.invoke_command("web".into());
     assert!(platform::web::take_test_url().is_none());
     compose(ui, "中", true);
@@ -50,8 +60,38 @@ pub(super) fn verify(ui: &App) {
     click_at(ui, 522., 167.);
     assert!(file_enabled());
     option("detail-files");
-    assert!(ui.get_detail_rows().row_data(0).unwrap().checked);
+    assert!(
+        ui.get_detail_rows()
+            .iter()
+            .any(|r| r.id == "files" && r.checked)
+    );
+    assert!(!ui.get_compact_files());
+    let layout = || {
+        ui.get_detail_rows()
+            .iter()
+            .find(|row| row.id == "file-rows")
+            .unwrap()
+            .value
+    };
+    assert_eq!(layout(), "双排");
+    // Click the actual segments, including an already active one. The draft
+    // is independent of the live list until the dialog is saved.
+    click_at(ui, 431., 134.);
+    assert_eq!(layout(), "单排");
+    click_at(ui, 431., 134.);
+    assert_eq!(layout(), "单排");
+    click_at(ui, 507., 134.);
+    assert_eq!(layout(), "双排");
+    press(ui, Key::LeftArrow);
+    assert_eq!(layout(), "单排");
+    press(ui, Key::RightArrow);
+    assert_eq!(layout(), "双排");
+    press(ui, Key::LeftArrow);
+    assert_eq!(layout(), "单排");
+    assert!(!ui.get_compact_files());
     press(ui, Key::Escape);
+    assert!(!ui.get_compact_files());
+    verify_file_scope_draft(ui);
     option("detail-engine");
     press(ui, Key::DownArrow);
     assert_eq!(ui.get_engine(), "Google");
@@ -108,4 +148,54 @@ pub(super) fn verify(ui: &App) {
     assert!(ui.get_app_grid());
     click_at(ui, 30., 30.);
     assert!(ui.get_collapsed());
+}
+
+fn verify_file_scope_draft(ui: &App) {
+    let open = || ui.invoke_action("option".into(), "detail-files".into());
+    let edit = |id: &str| ui.invoke_action("detail".into(), id.into());
+    let row = |id: &str| ui.get_detail_rows().iter().find(|r| r.id == id);
+    let height = ui.get_desired();
+    open();
+    assert!(!row("all-local").unwrap().checked);
+    assert!(row("add-root").is_some());
+    let custom_path = row("remove-0").unwrap().label;
+    assert!(custom_path.ends_with("reports"));
+    assert!(row("add-excluded").is_some());
+    assert!(!row("root-1").unwrap().checked);
+    edit("root-1");
+    // Toggle in the draft only. Never run the test against real volumes.
+    press(ui, Key::UpArrow);
+    press(ui, Key::UpArrow);
+    press(ui, Key::Return);
+    assert!(row("all-local").unwrap().checked);
+    assert!(
+        !ui.get_detail_rows()
+            .iter()
+            .any(|r| r.id.starts_with("root-"))
+    );
+    assert!(row("add-root").is_none() && row("remove-0").is_none());
+    assert!(!ui.get_detail_rows().iter().any(|r| r.label == custom_path));
+    assert!(row("add-excluded").is_some());
+    assert!(row("remove-excluded-0").unwrap().label.ends_with("ignored"));
+    assert_eq!(ui.get_desired(), height);
+    // Commands for rows that disappeared with the scope change are ignored.
+    edit("remove-0");
+    edit("remove-excluded-0");
+    assert!(row("remove-excluded-0").is_none() && row("add-excluded").is_some());
+    edit("all-local");
+    assert!(row("root-1").unwrap().checked);
+    assert_eq!(row("remove-0").unwrap().label, custom_path);
+    assert!(row("add-root").is_some() && row("remove-excluded-0").is_none());
+    assert_eq!(ui.get_desired(), height);
+    edit("all-local");
+    edit("cancel");
+    open();
+    assert!(!row("all-local").unwrap().checked);
+    assert!(!row("root-1").unwrap().checked);
+    assert!(row("remove-excluded-0").is_some() && row("remove-0").is_some());
+    edit("remove-excluded-0");
+    edit("save");
+    open();
+    assert!(row("remove-excluded-0").is_none() && row("remove-0").is_some());
+    edit("cancel");
 }

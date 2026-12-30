@@ -1,5 +1,5 @@
 //! Only the two display hints may be shortened. Keep Entry.id intact for
-//! actions, F2, tooltips and restoring selection after the panel reopens.
+//! actions, F2 and restoring selection after the panel reopens.
 use crate::Entry;
 use slint::SharedString;
 use std::{collections::HashMap, path::Path};
@@ -79,14 +79,23 @@ fn distinct_hint(path: &str, shared: usize, group_shared: usize, budget: usize) 
     let end = path[split..]
         .find(separator)
         .map_or(path.len(), |i| split + i);
-    let room = budget / 2 - 4;
+    let room = (budget / 2 - 4).max(6);
     // A report can be repeated across both years and branches. Keeping
     // just the year would collapse two rows. Retain the whole varying
     // segment when it fits, falling back to the nearest difference.
-    let group_end = path.len() - group_shared;
-    let group_end = path[group_end..]
+    let group_split = path.len() - group_shared;
+    let group_end = path[group_split..]
         .find(separator)
-        .map_or(path.len(), |i| group_end + i);
+        .map_or(path.len(), |i| group_split + i);
+    // A single-row preview may fit the varying part ("2025/杭州") but
+    // not the shared suffix of the branch name ("分部") and trailing path.
+    if group_end > end && tail(&path[start..group_end], room) != &path[start..group_end] {
+        let varying = &path[start..group_split];
+        let short = tail(varying, budget - prefix - 4);
+        if group_split - short.len() < split {
+            return format!("{}…{short}…", &path[..prefix]).into();
+        }
+    }
     let end = if tail(&path[start..group_end], room) == &path[start..group_end] {
         group_end
     } else {
@@ -114,18 +123,18 @@ fn distinct_hint(path: &str, shared: usize, group_shared: usize, budget: usize) 
     } else {
         hint.push(separator);
         hint.push('…');
-        hint.push_str(suffix(rest, left - 3));
+        hint.push_str(suffix(rest, left.saturating_sub(3)));
     }
     hint.into()
 }
 
-pub(super) fn distinguish(rows: &mut [Entry]) {
+pub(super) fn distinguish(rows: &mut [Entry], budgets: [usize; 2]) {
     // Only compare equally named results with identical shortened paths.
     // The 60 result cap bounds this work independently of the index size.
-    for budget in [WIDE, NARROW] {
+    for budget in budgets {
         let mut groups = HashMap::<_, Vec<usize>>::new();
         for (i, row) in rows.iter().enumerate() {
-            let hint = if budget == WIDE {
+            let hint = if budget == budgets[0] {
                 &row.hint
             } else {
                 &row.compact_hint
@@ -153,7 +162,7 @@ pub(super) fn distinguish(rows: &mut [Entry]) {
                     .max()
                     .unwrap_or(0);
                 let hint = distinct_hint(path, shared, group_shared, budget);
-                if budget == WIDE {
+                if budget == budgets[0] {
                     rows[i].hint = hint
                 } else {
                     rows[i].compact_hint = hint
@@ -210,13 +219,40 @@ mod tests {
         };
         let mut rows = [make("上海"), make("杭州")];
         let original = rows.clone();
-        distinguish(&mut rows);
+        distinguish(&mut rows, [WIDE, NARROW]);
         for (i, city) in ["上海", "杭州"].into_iter().enumerate() {
             assert_eq!(rows[i].id, original[i].id);
             for hint in [&rows[i].hint, &rows[i].compact_hint] {
                 assert!(hint.starts_with("/…/"));
                 assert!(hint.contains(city));
                 assert!(hint.ends_with(r"/预算\终版"));
+            }
+        }
+    }
+
+    #[test]
+    fn single_rows_keep_year_and_branch_distinct_with_preview() {
+        let mut rows = Vec::new();
+        for year in ["2025", "2026"] {
+            for branch in ["杭州", "成都"] {
+                let dir = format!(
+                    r"F:\项目\{year}\{branch}分部\{}\预算汇总",
+                    "归档".repeat(28)
+                );
+                let mut row = entry(&dir, "报告.xlsx");
+                row.hint = parent_hint(parent(&row), 27);
+                row.compact_hint = parent_hint(parent(&row), 16);
+                rows.push(row);
+            }
+        }
+        let initial = rows.clone();
+        distinguish(&mut rows, [27, 16]);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.id, initial[i].id);
+            for (hint, limit) in [(&row.hint, 27), (&row.compact_hint, 16)] {
+                assert!(hint.contains(["2025", "2026"][i / 2]), "{hint}");
+                assert!(hint.contains(["杭州", "成都"][i % 2]), "{hint}");
+                assert!(hint.chars().map(width).sum::<usize>() <= limit, "{hint}");
             }
         }
     }
@@ -233,7 +269,7 @@ mod tests {
                 rows.push(entry(&dir, "报告.xlsx"));
             }
         }
-        distinguish(&mut rows);
+        distinguish(&mut rows, [WIDE, NARROW]);
         for budget in [WIDE, NARROW] {
             let mut seen = std::collections::HashSet::new();
             for row in &rows {
@@ -265,7 +301,7 @@ mod tests {
         let initial = rows.clone();
         assert_eq!(rows[0].hint, rows[1].hint);
         assert_eq!(rows[0].compact_hint, rows[1].compact_hint);
-        distinguish(&mut rows);
+        distinguish(&mut rows, [WIDE, NARROW]);
         for (row, city) in rows.iter().zip(["杭州", "成都"]) {
             for (hint, limit) in [(&row.hint, WIDE), (&row.compact_hint, NARROW)] {
                 assert!(hint.contains(city) && hint.ends_with("预算汇总"));

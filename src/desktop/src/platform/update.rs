@@ -1,6 +1,12 @@
-//! Read the project's public GitHub release feed only on explicit request.
+//! Check on request. Only install assets bound to the selected version by the
+//! release key embedded at build time, after a second explicit user action.
 use semver::Version;
 use std::cmp::Ordering;
+
+mod download;
+#[cfg_attr(windows, path = "update/windows.rs")]
+#[cfg_attr(target_os = "macos", path = "update/macos.rs")]
+mod native;
 
 const ATOM: &str = "http://www.w3.org/2005/Atom";
 const TAG_BASE: &str = "https://github.com/maxxie6418/iGo/releases/tag/";
@@ -13,7 +19,7 @@ pub enum Outcome {
     Failed,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     tag: String,
 }
@@ -35,7 +41,7 @@ pub fn check() -> Outcome {
     }
 }
 
-fn parse(data: &[u8], current: &str) -> Outcome {
+pub(crate) fn parse(data: &[u8], current: &str) -> Outcome {
     let Ok(current) = Version::parse(current) else {
         return Outcome::Failed;
     };
@@ -63,6 +69,9 @@ fn parse(data: &[u8], current: &str) -> Outcome {
             };
             // Only a semantic version may reach the browser. Ignore arbitrary URLs,
             // unrelated tags and version strings in titles or release notes.
+            if tag.len() > 100 {
+                continue;
+            }
             let Ok(version) = Version::parse(tag.strip_prefix('v').unwrap_or(tag)) else {
                 continue;
             };

@@ -253,6 +253,7 @@ fn isolated_shell_launch() {
         open_entry(
             entry_under(entry, "test", &root).ok_or(UNAVAILABLE)?,
             SW_HIDE,
+            false,
         )
     };
     let mut fake = app.clone();

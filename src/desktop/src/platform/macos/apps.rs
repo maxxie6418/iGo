@@ -245,8 +245,21 @@ fn checked(app: &AppEntry) -> Option<()> {
     (entry(&current).ok()?? == *app).then_some(())
 }
 
-pub fn launch(app: &AppEntry) -> Result<(), String> {
+pub fn launch(app: &AppEntry, new_instance: bool) -> Result<(), String> {
     checked(app).ok_or(UNAVAILABLE)?;
+    if new_instance {
+        // Ask Launch Services for another instance of this exact bundle.
+        return std::process::Command::new("/usr/bin/open")
+            .args(["-n", &app.source])
+            .status()
+            .ok()
+            .filter(|status| status.success())
+            .map(|_| ())
+            .ok_or_else(|| "macOS 未能再次打开此应用".into());
+    }
+    // The normal Launch Services reopen event lets apps restore minimized
+    // windows or recreate their last closed window. Activation alone cannot.
+
     autoreleasepool(|_| {
         let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&app.source), true);
         NSWorkspace::sharedWorkspace()
@@ -275,11 +288,28 @@ pub fn icon(app: &AppEntry, size: u32) -> Option<Vec<u8>> {
         return None;
     }
     checked(app)?;
+    file_icon(&NSString::from_str(&app.source), size)
+}
+
+/// 固定示例地址只用于 Launch Services 关联查询，不发起请求。
+pub fn browser_icon(size: u32) -> Option<Vec<u8>> {
+    if !(1..=256).contains(&size) {
+        return None;
+    }
+    autoreleasepool(|_| {
+        let url = NSURL::URLWithString(&NSString::from_str("https://example.invalid/"))?;
+        let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?;
+        let path = app.path()?;
+        file_icon(&path, size)
+    })
+}
+
+fn file_icon(path: &NSString, size: u32) -> Option<Vec<u8>> {
     autoreleasepool(|_| {
         let side = size as usize;
         let mut pixels = vec![0u8; side * side * 4];
         let rect = NSRect::new(NSPoint::ZERO, NSSize::new(size.into(), size.into()));
-        let image = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&app.source));
+        let image = NSWorkspace::sharedWorkspace().iconForFile(path);
         let mut proposed = rect;
         // SAFETY: 仅使用调用期间有效的局部矩形。位图上下文独占像素数组并在读回前释放。
         unsafe {

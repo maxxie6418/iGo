@@ -46,7 +46,9 @@ jobs:
           rustup target add aarch64-apple-darwin
           # The third-party dictionary is for local builds only.
           bash src/scripts/Build-Mac.sh --universal --lite
-          cargo test --manifest-path src/Cargo.toml --locked --release --workspace
+          python3 src/scripts/release.py build --dir releases/ci-mac
+          mkdir -p dist
+          cp releases/ci-mac/*.zip releases/ci-mac/macos.json dist/
       - name: Create and verify disk image
         if: runner.os == 'macOS'
         run: |

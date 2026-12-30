@@ -89,12 +89,37 @@ pub(super) fn readable(meta: &Metadata) -> bool {
     resident(meta.st_flags())
 }
 
-pub(super) fn excluded(path: &Path, private: &[PathBuf]) -> bool {
-    private.iter().any(|root| {
-        path.starts_with(root)
-            || path
-                .ancestors()
-                .any(|p| p.as_os_str().eq_ignore_ascii_case(root.as_os_str()))
+// FSEvents can spell a firmlink using its backing Data path. Compare both
+// views when applying exclusions, without following any filesystem links.
+pub(super) fn visible_path(path: &Path) -> &Path {
+    const DATA: &[u8] = b"/System/Volumes/Data";
+    let bytes = path.as_os_str().as_bytes();
+    if bytes
+        .get(..DATA.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(DATA))
+    {
+        match &bytes[DATA.len()..] {
+            [] => return Path::new("/"),
+            tail @ [b'/', ..] => return Path::new(OsStr::from_bytes(tail)),
+            _ => (),
+        }
+    }
+    path
+}
+
+pub fn excluded(path: &Path, blocked: &[PathBuf]) -> bool {
+    let path = visible_path(path);
+    blocked.iter().any(|root| {
+        let root = visible_path(root);
+        let mut parts = path.components();
+        root.components().all(|p| {
+            parts.next().is_some_and(|q| {
+                let (a, b) = (p.as_os_str(), q.as_os_str());
+                a.eq_ignore_ascii_case(b)
+                    || (!a.is_ascii()
+                        && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
+            })
+        })
     })
 }
 
@@ -145,11 +170,52 @@ pub(super) fn open(path: &Path, dir: bool) -> Option<(PathBuf, File)> {
 
 pub fn normalize(path: &Path) -> Result<PathBuf, String> {
     let _policy = NoDownload::enter().ok_or(UNAVAILABLE)?;
-    let (real, _) = open(path, true).ok_or(UNAVAILABLE)?;
+    let (mut real, guard) = open(path, true).ok_or(UNAVAILABLE)?;
+    let visible = visible_path(&real);
+    // The backing volume itself cannot represent a user-selected directory.
+    // In particular it must not become an exclusion matching every mount.
+    if visible == Path::new("/") {
+        return Err(INVALID.into());
+    }
+    if visible != real
+        && let Some((alias, other)) = open(visible, true)
+        && let Some(id) = Identity::read(&guard)
+        && Identity::read(&other) == Some(id)
+    {
+        real = alias;
+    }
     if excluded(&real, &crate::storage::private_dirs()) || super::shell::bundle(&real) {
         return Err(INVALID.into());
     }
     Ok(real)
+}
+
+// An independently mounted disk may sit below another search root. A walk
+// stops at device boundaries, so a lexical prefix alone cannot deduplicate it.
+pub fn covers(root: &Path, candidate: &Path) -> bool {
+    if root == candidate {
+        return true;
+    }
+    let Ok(relative) = candidate.strip_prefix(root) else {
+        return false;
+    };
+    if candidate.starts_with("/System/Volumes") && !root.starts_with("/System/Volumes") {
+        return false;
+    }
+    // An explicitly selected tree below e.g. ~/.rustup needs its own walk
+    // and watcher even when /Users is enabled. Package boundaries still win.
+    if relative
+        .components()
+        .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))
+        && !relative.ancestors().any(super::shell::bundle)
+    {
+        return false;
+    }
+    let Some(_policy) = NoDownload::enter() else {
+        return false;
+    };
+    let device = |path: &Path| open(path, true)?.1.metadata().ok().map(|meta| meta.dev());
+    matches!((device(root), device(candidate)), (Some(a), Some(b)) if a == b)
 }
 
 pub struct Checks {
@@ -171,7 +237,8 @@ impl Checks {
         let root = self
             .roots
             .iter()
-            .find(|root| path.starts_with(root) && path != root.as_path())?;
+            .filter(|root| path.starts_with(root) && path != root.as_path())
+            .max_by_key(|root| root.as_os_str().len())?;
         let relative = path.strip_prefix(root).ok()?;
         // Worker keeps unresolved roots in the list so F5 can retry them.
         // A cache cannot turn an invalid root into an authorized target.

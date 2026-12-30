@@ -4,7 +4,7 @@ mod baidu;
 mod credentials;
 pub mod google_cloud;
 mod http;
-pub(super) use http::release_feed;
+pub(super) use http::{release_asset, release_feed};
 mod response;
 #[cfg(test)]
 mod tests;

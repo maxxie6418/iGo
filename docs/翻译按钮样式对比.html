@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iGo · 翻译按钮样式对比</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--canvas:#e9edf2;--ink:#192433;--secondary:#526276;--sub:#65768a;--rule:#ccd5df;--surface:#f4f6f8;--chip:#ffffff;--accent:#086bc4;--pale:#e7f5ff;--ring:#74c0fc;--mark:#212323;--soft:#e2e8ef;--line:#c6cfd9;--bartext:#182531;--baricon:#435366;--barline:#dee2e6;--glow:#24385213;--focus:#006ac6;--z:1}
+:root.dark{color-scheme:dark;--canvas:#15181c;--ink:#edf2f8;--secondary:#bac7d6;--sub:#a1afbf;--rule:#333941;--surface:#24292d;--chip:#343a41;--accent:#86c4ff;--pale:#193d5f;--ring:#339af0;--mark:#fbfaf5;--soft:#3c444e;--line:#5c6672;--bartext:#f8f9fa;--baricon:#c5cbcf;--barline:#404651;--glow:#0003;--focus:#86c4ff}
+body{margin:0;background:var(--canvas);color:var(--ink);font:14px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
+button,input{font:inherit;color:inherit;border:0;background:transparent;padding:0}button{cursor:pointer}button:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+main{width:calc(910px + (var(--z) - 1)*640px);margin:0 auto;padding:30px 0 32px}
+header,aside,.switch,.brand,.row,.choice,.bar,.translate,.web,.group{display:flex;align-items:center}
+header,aside{justify-content:space-between}
+.brand{gap:8px;font-size:16px;font-weight:650}.brand svg{width:30px;height:30px;margin-left:-5px}
+.brand span{color:var(--sub);font-size:13px;font-weight:400;margin-left:6px;border-left:1px solid var(--rule);padding-left:13px}
+.group{gap:12px}.switch{gap:2px;background:color-mix(in srgb,var(--rule) 45%,transparent);border:1px solid var(--rule);border-radius:10px;padding:3px}
+.switch button{font-size:13px;min-width:54px;height:28px;border-radius:7px;color:var(--secondary);padding:0 9px}
+.switch button:hover{color:var(--ink)}.switch button[aria-pressed=true]{background:var(--chip);color:var(--ink);box-shadow:0 1px 3px #13263b1c;font-weight:600}
+h1{font-weight:650;font-size:28px;letter-spacing:-.5px;margin:21px 0 4px}
+aside{color:var(--secondary);font-size:13px;margin-bottom:18px}aside button{color:var(--accent);margin-left:14px}
+#list{border-top:1px solid var(--rule)}
+.row{gap:12px;min-height:calc(60px * var(--z) + 32px);border-bottom:1px solid var(--rule)}
+.choice{width:209px;text-align:left;gap:14px;align-self:stretch}
+.letter{display:grid;place-items:center;border-radius:10px;width:36px;height:36px;color:var(--secondary);border:1px solid var(--line);font:600 16px 'Segoe UI',sans-serif}
+.choice:hover .letter{border-color:var(--accent);color:var(--accent)}
+.chosen .letter,.chosen .choice:hover .letter{background:#086bc4;color:white;border-color:transparent}
+b{font-size:15px;font-weight:600}small{display:block;color:var(--sub);font-size:12px;margin-top:3px}
+.tick{display:grid;place-items:center;margin-left:auto;width:28px;height:28px;border-radius:50%;border:1px solid var(--line);color:transparent}
+.tick:hover{border-color:var(--accent);color:var(--accent)}.chosen .tick{background:#086bc4;border-color:#086bc4;color:white}
+.bar{position:relative;flex:none;width:640px;height:60px;zoom:var(--z);border-radius:18px;background:var(--surface);box-shadow:0 3px 10px var(--glow),0 0 0 1px #8895a324;color:var(--bartext)}
+.logo{width:35.4px;height:35.4px;margin:0 13.3px 0 12.3px;flex:none}
+input{min-width:0;flex:1;font-size:18px;letter-spacing:.1px;outline:0;margin-right:8px;line-height:40px}
+input::placeholder{color:var(--sub)}
+.translate{height:28px;width:46px;justify-content:center;border-radius:7px;font-size:13px;font-weight:600;line-height:1;border:1px solid transparent;margin-right:10px;transition:background-color .1s,color .1s,border-color .1s,box-shadow .1s;flex:none}
+.web{width:42px;height:30px;border-left:1px solid var(--barline);margin-right:13px;padding-left:16px;color:var(--baricon)}
+.empty .web,.empty .translate{display:none}
+.a{background:var(--pale);border-color:var(--ring);color:var(--accent)}
+.a:hover{background:#1c7ed6;border-color:#1c7ed6;color:white}
+.b{background:var(--chip);border-color:var(--line);box-shadow:0 2px 2px #10203012,inset 0 1px #ffffff26;color:var(--ink);font-weight:500}
+.b:hover{border-color:var(--accent);color:var(--accent)}
+.c{background:#086bc4;color:#fff}.c:hover{background:#065ba8}
+.d{border-radius:16px;background:var(--soft);color:var(--baricon);font-weight:500;width:50px}
+.d:hover{background:var(--line);color:var(--bartext)}
+.e{border-radius:16px;background:var(--ink);color:var(--surface);width:50px}
+.e:hover{background:var(--secondary)}
+.f{width:65px;gap:4px;font-weight:400;color:#586879;background:#2948670d;border-color:#2543601c}
+.f svg{width:15px;height:15px}
+.dark .f{color:#a3acb4;background:#ffffff10;border-color:#ffffff18}
+.translate.f:hover{color:var(--bartext);background:#31466212;border-color:#213c561f}
+.dark .translate.f:hover{background:#ffffff1e;border-color:#ffffff23}
+.translate.f:active{background:#213c561f;box-shadow:none}
+.dark .translate.f:active{background:#ffffff23}
+.translate:active{background:#164d83;color:white;border-color:transparent;box-shadow:inset 0 2px 4px #0002}
+.b:active,.d:active,.e:active{background:var(--secondary);color:var(--canvas)}
+footer{display:flex;justify-content:space-between;gap:20px;margin-top:16px;font-size:13px;color:var(--secondary)}
+output{color:var(--accent);font-weight:600}
+@media(max-width:1350px){main{margin-inline:auto;min-width:min-content}body{padding:0 22px}}
+</style>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true"><defs>
+<symbol id="mark" viewBox="0 0 100 100"><path fill="var(--mark)" d="M78 39H65C63 33 58 30 50 30C39 30 33 38 33 50S39 70 50 70C58 70 65 65 65 57H50V46H78V66H69L68 71C63 78 56 81 47 81C30 81 20 68 20 50C20 31 32 19 50 19C65 19 75 26 78 39Z"/><circle cx="79" cy="79" r="7.2" fill="#ff552b"/></symbol>
+<symbol id="globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.2" ry="9.5"/><path d="M2.5 12h19"/></symbol>
+<symbol id="lang" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h12M8 2v3m4 0c-1 6-5 10-10 12m3-9c1.2 3 3 5.2 5.5 6.8M12 21l5-12 5 12m-8-4h6"/></symbol>
+</defs></svg>
+<main>
+<header><div class="brand"><svg><use href="#mark"/></svg>iGo<span>桌面搜索栏</span></div>
+<div class="group"><div class="switch" id="scale" aria-label="预览缩放"><button aria-pressed="true">100%</button><button>125%</button><button>150%</button></div><div class="switch" id="theme" aria-label="外观"><button aria-pressed="true">浅色</button><button>深色</button></div></div></header>
+<h1>翻译按钮</h1>
+<aside>在任一搜索框输入文字，六种样式会同步更新。点击翻译按钮即可选中样式。<button id="reset">恢复示例文字</button></aside>
+<div id="list"></div>
+<footer><output aria-live="polite">尚未选择</output><span>选好后，在对话里告诉我字母即可。</span></footer>
+</main>
+<script>
+const variants=[
+ ['浅蓝描边','46 × 28 · 蓝色文字'],
+ ['立体白键','46 × 28 · 细边与投影'],
+ ['蓝色实底','46 × 28 · 白色文字'],
+ ['柔灰胶囊','50 × 28 · 无描边'],
+ ['黑白胶囊','50 × 28 · 高对比'],
+ ['图标加文字','65 × 28 · 中英图标']
+];
+const list=document.querySelector('#list');
+const demo='Light';
+variants.forEach(([name,note],i)=>{
+ const id='ABCDEF'[i], row=document.createElement('section');
+ row.className='row';
+ row.innerHTML=`<button class="choice" aria-pressed="false"><span class="letter">${id}</span><span><b>${name}</b><small>${note}</small></span></button>
+ <div class="bar"><svg class="logo"><use href="#mark"/></svg><input aria-label="${id} 搜索框" placeholder="搜索应用或文件" spellcheck="false" value="${demo}">
+ <button class="translate ${id.toLowerCase()}" aria-label="选择 ${id} ${name}">${i===5?'<svg width="16" height="16"><use href="#lang"/></svg>':''}翻译</button>
+ <span class="web"><svg width="20" height="20"><use href="#globe"/></svg></span></div>
+ <button class="tick" aria-label="选中 ${id}"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 8l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
+ row.querySelector('input').oninput=e=>sync(e.target.value,e.target);
+ row.querySelectorAll('button').forEach(btn=>btn.onclick=()=>{
+  for(const item of list.children){
+   item.classList.toggle('chosen',item===row);
+   item.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',item===row));
+  }
+  document.querySelector('output').textContent='已选 '+id+' · '+name;
+ });
+ list.append(row);
+});
+function sync(text,source){
+ list.classList.toggle('empty',!text.trim());
+ list.querySelectorAll('input').forEach(el=>{if(el!==source)el.value=text});
+}
+document.querySelector('#reset').onclick=()=>sync(demo);
+document.querySelectorAll('.switch').forEach(group=>[...group.children].forEach((button,i)=>{
+ button.onclick=()=>{
+  for(const el of group.children)el.setAttribute('aria-pressed',el===button);
+  if(group.id==='theme')document.documentElement.classList.toggle('dark',i===1);
+  else document.documentElement.style.setProperty('--z',1+i*.25);
+ };
+}));
+</script>
+</html>

@@ -1,9 +1,12 @@
 #[cfg_attr(target_os = "macos", path = "macos/apps.rs")]
 pub mod apps;
+#[cfg_attr(target_os = "macos", path = "macos/drag.rs")]
+pub mod drag;
 #[cfg_attr(target_os = "macos", path = "macos/files.rs")]
 pub mod files;
 pub mod folders;
 pub mod hotkeys;
+pub mod index_budget;
 #[cfg_attr(target_os = "macos", path = "macos/media.rs")]
 pub mod media;
 pub mod model;

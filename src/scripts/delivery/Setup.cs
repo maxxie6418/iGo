@@ -118,6 +118,28 @@ namespace IGoDelivery
             }
         }
 #else
+        // A wizard opened inside iGo must not become a fresh installation
+        // or replace a different installation while waiting for confirmation.
+        static string onlineOriginal;
+
+        static void UpdatePortable(string[] args)
+        {
+            int pid;
+            if (args.Length != 4 || args[2] != Build.Version ||
+                !Int32.TryParse(args[3], System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out pid) || pid <= 0)
+                throw new IOException("便携版更新参数无效，请从 iGo 内重新检查更新。");
+            string target = args[1], profile = ProfileLock();
+            using (Acquire(profile + ".Setup"))
+            {
+                byte[] binary = Deployment.Payload(Binary)["iGo.exe"];
+                PortableUpdate.Apply(target, binary, UserEntries.InstalledLocation,
+                    prepare => new RunningApp(target, prepare, ResidentClass).Stop(delegate { }, true, pid),
+                    apply => { using (Acquire(LockName)) using (Acquire(profile)) apply(); },
+                    () => RunningApp.Restart(target, ResidentClass, String.Empty));
+            }
+        }
+
         static void CheckLocation(string registered)
         {
             if (UserEntries.InstalledLocation() != registered)
@@ -133,15 +155,19 @@ namespace IGoDelivery
             using (Acquire(profile + ".Setup"))
             {
                 CheckLocation(registered);
-                var deployment = new Deployment(paths, new UserEntries(paths));
+                var entries = new UserEntries(paths);
+                var deployment = new Deployment(paths, entries);
+                bool online = onlineOriginal != null;
+                if (online && entries.Read().Files["iGo.exe"] != onlineOriginal)
+                    throw new IOException("已安装版本已变化，请重新检查更新。");
                 var app = new RunningApp(paths, deployment, ResidentClass);
-                bool stopped = registered != null && app.Stop(report);
+                bool stopped = registered != null && app.Stop(report, online);
                 return RunningApp.Update(stopped, () => {
                     using (Acquire(LockName))
                     using (Acquire(profile))
                     {
                         CheckLocation(registered);
-                        deployment.Install(payload, Build.Version, login, report);
+                        deployment.Install(payload, Build.Version, login, report, online);
                     }
                     if (stopped) report(98, "正在恢复后台提醒…");
                 }, app.Resume);
@@ -172,6 +198,13 @@ namespace IGoDelivery
             Application.SetCompatibleTextRenderingDefault(false);
             try
             {
+#if !UNINSTALL
+                if (args.Length > 0 && args[0] == "--portable-update")
+                {
+                    UpdatePortable(args);
+                    return 0;
+                }
+#endif
                 string registered = UserEntries.InstalledLocation();
                 // Let a new user choose a different folder even when the suggested
                 // default is inaccessible. Existing records must validate up front.
@@ -205,6 +238,14 @@ namespace IGoDelivery
                 return 0;
 #else
                 UserEntries.CheckLegacyInstall();
+                if (args.Length > 0 && args[0] == "--update")
+                {
+                    if (args.Length != 3 || paths == null || args[2] != Build.Version ||
+                        !String.Equals(args[1], paths.Executable, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("未能核对当前安装位置和目标版本，请重新检查更新。");
+                    onlineOriginal = entries.Read().Files["iGo.exe"];
+                    new Deployment(paths, entries).CheckExecutable();
+                }
                 using (var form = new InstallForm(Local, Programs, registered, entries != null && entries.Login))
                 {
                     Application.Run(form);

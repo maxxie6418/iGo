@@ -20,7 +20,8 @@ fn reject_untrusted_cached_targets_before_system_actions() {
             kind: AppKind::Bundle,
         };
         assert!(checked(&forged).is_none());
-        assert!(launch(&forged).is_err());
+        assert!(launch(&forged, false).is_err());
+        assert!(launch(&forged, true).is_err());
         assert!(locate(&forged).is_err());
         assert!(icon(&forged, 32).is_none());
     }

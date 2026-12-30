@@ -9,6 +9,18 @@ pub(super) fn verify(ui: &App, ctl: &presentation::Controller) {
         assert!(ui.window().is_visible() && !ctl.fixture_blur_scheduled());
     };
     assert!(ui.get_home() && ui.get_query().is_empty());
+    ui.invoke_command("search-more".into());
+    let hold = ui
+        .get_actions()
+        .iter()
+        .position(|a| a.id == "toolbar-hold-window")
+        .unwrap();
+    ui.invoke_action("choose".into(), hold.to_string().into());
+    ui.invoke_command("deactivate".into());
+    assert!(ui.get_held() && ui.window().is_visible() && !ctl.fixture_blur_scheduled());
+    ctl.dismiss_fixture(ui, Duration::from_secs(1));
+    ui.invoke_command("show".into());
+    assert!(!ui.get_held());
     compose(ui, "设计工具", true);
     ui.invoke_select_text(12, 6);
 

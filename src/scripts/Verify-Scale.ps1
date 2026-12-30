@@ -38,8 +38,8 @@ function Confirm-ScaleFrame([string]$Label, [int]$Index) {
     $single = $Label -eq 'single'
     if ($single) {
         $x=348; $y=14
-        $expected = if ($dark) {0x20232a} else {0xffffff}
-    } elseif ($Label -in 'settings-quick','settings-status','settings-scroll') {
+        $expected = if ($dark) {0x24292d} else {0xf4f6f8}
+    } elseif ($Label -in 'settings-quick','settings-hints','settings-scroll') {
         # Keyboard navigation reveals the selected row if the work area is short.
         $x=430; $y=[Math]::Min([double](121 + 46*$Index),$settingsHeight / $scale - 24)
         $expected = if ($dark) {0x253849} else {0xf1f8ff}
@@ -47,8 +47,8 @@ function Confirm-ScaleFrame([string]$Label, [int]$Index) {
         $x=109; $y=121 + $Index*40
         $expected = if ($dark) {0x193d5f} else {0xe7f5ff}
     } else {
-        $x=457 + $Index*27; $y=73
-        $expected = if ($dark) {0x404d61} else {0xffffff}
+        $x=484 + $Index*27; $y=73
+        $expected = if ($dark) {0x39404e} else {0xffffff}
     }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -67,25 +67,24 @@ function Confirm-ScaleFrame([string]$Label, [int]$Index) {
             $prompt = if ($dark) {0x193d5f} else {0xe7f5ff}
             if ([FileProbe]::Pixel($app,$panel.Handle,[int](23*$scale),[int](121*$scale)) -ne $prompt) { continue }
         }
-        if ($Label -eq 'settings-5') {
-            # Check the switches themselves, not just the new sidebar item.
+        if ($Label -eq 'settings-3') {
+            # All four public modes are enabled and media is disabled.
             $enabled = 0
             foreach ($row in 0..4) {
-                if ([FileProbe]::Pixel($app,$panel.Handle,[int](555*$scale),[int]((121 + 46*$row)*$scale)) -eq 0x228be6) { $enabled++ }
+                if ([FileProbe]::Pixel($app,$panel.Handle,[int](525*$scale),[int]((119 + 46*$row)*$scale)) -eq 0x2182e4) { $enabled++ }
             }
-            if ($enabled -ne 5) { continue }
+            if ($enabled -ne 4) { continue }
         }
-        if ($Label -in 'settings-quick','settings-status') {
-            # Quick restore and the separate status bar both default to off.
-            $outline = if ($dark) {0x404651} else {0xdee2e6}
-            if ([FileProbe]::Pixel($app,$panel.Handle,[int](576*$scale),[int]($y*$scale)) -ne $outline) { continue }
+        if ($Label -in 'settings-quick','settings-hints') {
+            # Both switches are off in this fixture. Confirm the thumb on the left.
+            if ([FileProbe]::Pixel($app,$panel.Handle,[int](592*$scale),[int]($y*$scale)) -ne 0xffffff) { continue }
         }
         if ($Label -eq 'note' -and ![WindowProbe]::NoteFocused($app,$panel)) { continue }
         if (!$isSettings -and !$single) {
             # The settings background can match a selected segment. Require an
-            # inactive segment too, especially when returning to chat.
-            $otherX = if ($Index -eq 0) {484} else {457}
-            $idle = if ($dark) {0x2d313a} else {0xf1f3f5}
+            # inactive segment too, especially when returning to translation.
+            $otherX = if ($Index -eq 0) {511} else {484}
+            $idle = if ($dark) {0x343a3f} else {0xe8edf2}
             if ([FileProbe]::Pixel($app,$panel.Handle,[int]($otherX*$scale),[int](73*$scale)) -ne $idle) { continue }
         }
         if ($anchor -and ($panel.Left -ne $anchor.Left -or $panel.Top -ne $anchor.Top)) {
@@ -116,6 +115,8 @@ foreach ($value in ($Percent | Select-Object -Unique)) {
             files=@{enabled=$true;standard=@($false,$false,$false);extra=@()}}
         $data = @{version=1;data=$prefs} | ConvertTo-Json -Compress -Depth 6
         [IO.File]::WriteAllText("$store/settings.json",$data)
+        [IO.File]::WriteAllText("$store/panel.json",'{"version":1,"data":{"status":false}}')
+        [IO.File]::WriteAllText("$store/interaction.json",'{"version":1,"data":{"frost":false,"search_hints":false}}')
         $options = [Diagnostics.ProcessStartInfo]::new($binary.FullName)
         $options.UseShellExecute=$false
         $options.CreateNoWindow=$true
@@ -130,29 +131,30 @@ foreach ($value in ($Percent | Select-Object -Unique)) {
             [WindowProbe]::Key($app,$anchor,0x28)
             $anchor=Confirm-ScaleFrame 'apps' 0
             $panel=$anchor
-            foreach($i in 1..3) {
+            foreach($i in 1..2) {
                 [FileProbe]::Key($app,$panel.Handle,9)
-                $panel=Confirm-ScaleFrame (@('apps','files','translation','chat')[$i]) $i
+                $panel=Confirm-ScaleFrame (@('apps','files','translation')[$i]) $i
             }
             [WindowProbe]::Key($app,$panel,0x70)
-            foreach($i in 0..5) {
+            foreach($i in 0..4) {
                 if ($i) { [WindowProbe]::Key($app,$panel,0x27) }
                 $panel=Confirm-ScaleFrame "settings-$i" $i
                 $settingsHeight=$panel.Height
                 if ($i -eq 0) {
-                    foreach ($step in 1..7) { [FileProbe]::Key($app,$panel.Handle,0x28) }
-                    $panel=Confirm-ScaleFrame 'settings-quick' 6
-                    # Toolbar position and status now follow quick restore.
                     foreach ($step in 1..2) { [FileProbe]::Key($app,$panel.Handle,0x28) }
-                    $panel=Confirm-ScaleFrame 'settings-status' 8
-                    foreach ($step in 1..2) { [FileProbe]::Key($app,$panel.Handle,0x28) }
+                    $panel=Confirm-ScaleFrame 'settings-quick' 1
+                } elseif ($i -eq 1) {
+                    foreach ($step in 1..3) { [FileProbe]::Key($app,$panel.Handle,0x28) }
+                    $panel=Confirm-ScaleFrame 'settings-hints' 2
+                } elseif ($i -eq 2) {
+                    foreach ($step in 1..11) { [FileProbe]::Key($app,$panel.Handle,0x28) }
                     $panel=Confirm-ScaleFrame 'settings-scroll' 10
                 }
             }
             [WindowProbe]::Key($app,$panel,0x1b)
-            $panel=Confirm-ScaleFrame 'return' 3
+            $panel=Confirm-ScaleFrame 'return' 2
             [FileProbe]::Key($app,$panel.Handle,9)
-            $panel=Confirm-ScaleFrame 'note' 4
+            $panel=Confirm-ScaleFrame 'note' 3
             [WindowProbe]::NoteTab($app,$panel)
             $panel=Confirm-ScaleFrame 'wrap' 0
             [WindowProbe]::Close($app,$panel)

@@ -386,10 +386,10 @@ namespace IGoDelivery
             }
         }
 
-        // Stage files next to their destinations. An upgrade may also remove
-        // the previous dictionary, but only if its recorded hash still matches.
+        // Explicitly installing a different edition may remove an owned
+        // dictionary. An online update never switches the user's edition.
         public void Install(Dictionary<string, byte[]> payload, string version, bool login,
-            Action<int, string> report = null)
+            Action<int, string> report = null, bool onlineUpdate = false)
         {
             if (report == null) report = delegate { };
             report(41, "正在检查安装位置…");
@@ -402,6 +402,15 @@ namespace IGoDelivery
                 .Union(previous == null ? Enumerable.Empty<string>() : previous.Files.Keys).ToList();
             var existed = names.ToDictionary(n => n, n => Owned(n, previous));
             var next = new Record { Version = version };
+            if (onlineUpdate && previous != null && previous.Files.ContainsKey(Layout.Payload[2]) &&
+                !payload.ContainsKey(Layout.Payload[2]))
+            {
+                foreach (var name in Layout.Payload.Skip(2))
+                {
+                    if (!existed[name]) throw new IOException("原有词包不完整，请先修复安装。");
+                    next.Files.Add(name, previous.Files[name]);
+                }
+            }
             var staged = new Dictionary<string, string>();
             var rollback = new Stack<Action>();
             var pending = new List<string>();
@@ -521,7 +530,7 @@ namespace IGoDelivery
         static readonly Regex Profile = new Regex(
             @"\A((settings|preview|quick-restore|panel)\.(backup\.)?json|note\.(backup\.)?rtf|" +
             @"(settings|preview|quick-restore|panel|note)\.damaged-[0-9]+-[0-9]+-[0-9]+)\z");
-        static readonly Regex Cache = new Regex(@"\A(applications\.json|files\.bin|files-[0-9]+-[0-9]+\.tmp)\z");
+        static readonly Regex Cache = new Regex(@"\A(applications\.json|files\.bin|files-[0-9a-f]{64}\.idx|files-[0-9]+-[0-9]+\.tmp)\z");
 
         // Windows normally opens SETTINGS.JSON through settings.json. Refuse
         // that alias rather than reporting success or deleting the wrong file.

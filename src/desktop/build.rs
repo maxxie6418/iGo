@@ -54,6 +54,18 @@ fn resource_compiler() -> PathBuf {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=IGO_BUNDLED_INDEXER");
+    let payload = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("igo-indexer.bin");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && let Some(exe) = env::var_os("IGO_BUNDLED_INDEXER")
+    {
+        let exe = PathBuf::from(exe);
+        assert!(exe.is_absolute() && exe.file_name().is_some_and(|n| n == "igo-indexer.exe"));
+        println!("cargo:rerun-if-changed={}", exe.display());
+        fs::copy(exe, payload).unwrap();
+    } else {
+        fs::write(payload, []).unwrap();
+    }
     println!("cargo:rerun-if-changed=build.rs");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

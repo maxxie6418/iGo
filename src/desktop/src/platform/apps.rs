@@ -1,7 +1,8 @@
-//! Windows 应用入口。四个公开方法均在调用者安排的工作线程上同步执行。
+//! Windows 应用入口。由调用者安排在工作线程上同步执行。
 //! 快照只用于显示。执行、定位和取图时重新核验入口，不执行缓存中的命令行。
 
 mod icons;
+mod reuse;
 mod shortcuts;
 #[cfg(test)]
 mod tests;
@@ -219,6 +220,20 @@ fn checked_shortcut(app: &AppEntry) -> Option<&Path> {
     entry_under(app, scope, &root)
 }
 
+pub(crate) fn catalog(mut entries: Vec<AppEntry>, usage: &igo_core::Usage) -> igo_core::Catalog {
+    unique_launchers(&mut entries, usage);
+    let roots: Vec<_> = menus().flatten().collect();
+    igo_core::Catalog::with_launch_hints(entries, |app| {
+        if app.kind != AppKind::Shortcut {
+            return None;
+        }
+        let (scope, root) = roots
+            .iter()
+            .find(|(_, root)| Path::new(&app.source).starts_with(root))?;
+        shortcuts::launch_hint(entry_under(app, scope, root)?)
+    })
+}
+
 fn entry_under<'a>(app: &'a AppEntry, scope: &str, root: &Path) -> Option<&'a Path> {
     let path = Path::new(&app.source);
     let expected = shortcuts::entry(scope, root, path)?;
@@ -228,9 +243,16 @@ fn entry_under<'a>(app: &'a AppEntry, scope: &str, root: &Path) -> Option<&'a Pa
 fn open_entry(
     path: &Path,
     show: windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD,
+    new_instance: bool,
 ) -> Result<(), String> {
     // 不调用 Resolve，以免 Shell 搜寻替代目标。保留来源句柄至 Shell 返回。
-    let _guard = shortcuts::verify_launch(path).map_err(|problem| problem.message())?;
+    let (_guard, target) = shortcuts::verify_launch(path).map_err(|problem| problem.message())?;
+    if !new_instance
+        && let Some(path) = target.as_deref()
+        && let Some(result) = reuse::Target::Executable(path).activate_existing()
+    {
+        return result;
+    }
     let file = HSTRING::from(path.as_os_str());
     let mut request = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -243,15 +265,21 @@ fn open_entry(
     unsafe { ShellExecuteExW(&mut request) }.map_err(|_| "Windows 未能打开应用入口".into())
 }
 
-pub fn launch(app: &AppEntry) -> Result<(), String> {
+pub fn launch(app: &AppEntry, new_instance: bool) -> Result<(), String> {
     let _com = Apartment::enter()?;
     match app.kind {
         AppKind::Shortcut => {
             // 保留 .lnk 的参数、工作目录和启动方式，不经 cmd 或自行拆分目标。
-            open_entry(checked_shortcut(app).ok_or(UNAVAILABLE)?, SW_SHOWNORMAL)
+            let path = checked_shortcut(app).ok_or(UNAVAILABLE)?;
+            open_entry(path, SW_SHOWNORMAL, new_instance)
         }
         AppKind::Packaged => {
             checked_package(app).ok_or(UNAVAILABLE)?;
+            if !new_instance
+                && let Some(result) = reuse::Target::Package(&app.source).activate_existing()
+            {
+                return result;
+            }
             let manager: IApplicationActivationManager = unsafe {
                 CoCreateInstance(
                     &ApplicationActivationManager,
@@ -307,6 +335,42 @@ fn with_location(
 /// 输出非预乘 sRGBA8。无图、资源不安全或入口失效时保留调用方占位图。
 pub fn icon(app: &AppEntry, size: u32) -> Option<Vec<u8>> {
     icon_with_source(app, size).map(|(pixels, _)| pixels)
+}
+
+/// 只查询 HTTPS 协议关联。图标路径不参与实际搜索或启动。
+pub fn browser_icon(size: u32) -> Option<Vec<u8>> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::UI::Shell::{
+        ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
+    };
+
+    if !(1..=256).contains(&size) {
+        return None;
+    }
+    let _com = Apartment::enter().ok()?;
+    let mut path = vec![0u16; 32768];
+    let mut len = path.len() as u32;
+    // SAFETY: 两个协议字符串均以 NUL 结尾，len 表示可写 UTF-16 单元数。
+    let status = unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            ASSOCSTR_EXECUTABLE,
+            windows_sys::w!("https"),
+            windows_sys::w!("open"),
+            path.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let path = PathBuf::from(OsString::from_wide(
+        path.get(..len.checked_sub(1)? as usize)?,
+    ));
+    if !path.extension()?.eq_ignore_ascii_case("exe") || !shortcuts::local(&path)?.is_file() {
+        return None;
+    }
+    icons::extract(&path, 0, size as usize)
 }
 
 #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]

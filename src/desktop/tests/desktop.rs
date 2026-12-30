@@ -15,6 +15,8 @@ mod storage;
 
 #[path = "cases/blur.rs"]
 mod blur;
+#[path = "cases/chat_gate.rs"]
+mod chat_gate;
 #[path = "cases/input.rs"]
 mod input_cases;
 #[path = "cases/language.rs"]
@@ -24,11 +26,15 @@ mod language_cases;
 mod macos;
 #[path = "cases/media.rs"]
 mod media_cases;
+#[path = "cases/note_pin.rs"]
+mod note_pin;
 #[path = "cases/panel.rs"]
 mod panel;
 #[cfg(windows)]
 #[path = "cases/platform/secondary.rs"]
 mod secondary;
+#[path = "cases/update.rs"]
+mod update;
 
 use components::*;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
@@ -57,6 +63,18 @@ fn press(ui: &App, key: Key) {
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
 }
+#[track_caller]
+fn check_file_tips(ui: &App) {
+    assert!(ui.get_file_mode());
+    assert!(ui.get_blank(), "query: {:?}", ui.get_query());
+    assert!(ui.get_file_tips());
+    assert!(!ui.get_busy() && ui.get_empty().is_empty() && ui.get_status().is_empty());
+    assert_eq!((ui.get_selected(), ui.get_rows().row_count()), (-1, 0));
+    assert_eq!((ui.get_alternatives(), ui.get_scroll()), (0, 0.));
+    assert!(ui.get_inspection().is_empty());
+    let preview = ui.global::<Preview>();
+    assert!(!preview.get_expanded() && preview.get_item().is_empty());
+}
 fn verify_folder_favorites(ui: &App, dir: &std::path::Path) {
     let before = ui.get_rows().iter().map(|row| row.id).collect::<Vec<_>>();
     let path = platform::files::normalize(dir).unwrap();
@@ -73,6 +91,7 @@ fn verify_folder_favorites(ui: &App, dir: &std::path::Path) {
             .any(|op| op.id == "folder-replace" && op.label == "重新选择文件夹")
     );
     assert!(ui.get_actions().iter().any(|op| op.id == "locate"));
+    assert!(!ui.get_actions().iter().any(|op| op.id == "launch-app"));
     action("choose", "2");
     assert_eq!(ui.get_folder_edit_id(), row.id);
     action("folder-save", "开发文档");
@@ -101,11 +120,11 @@ fn verify_bindings(ui: &App) {
     press(ui, Key::F1);
     ui.invoke_action("category".into(), "2".into());
     assert!(ui.get_options().iter().any(|r| r.id == "key-0"));
-    assert!(!ui.get_search_hints());
-    option("search-hints");
     assert!(ui.get_search_hints());
     option("search-hints");
     assert!(!ui.get_search_hints());
+    option("search-hints");
+    assert!(ui.get_search_hints());
     option("key-0");
     press(ui, Key::F5);
     assert!(!ui.get_binding_error().is_empty());
@@ -132,6 +151,11 @@ fn verify_bindings(ui: &App) {
     binding("save");
     press(ui, Key::Escape);
     compose(ui, "！tree", true);
+    assert!(ui.get_translating());
+    assert_eq!(ui.get_query(), "tree");
+    ui.invoke_command("apps".into());
+    compose(ui, " ！", true);
+    assert!(ui.invoke_keyboard(" ".into(), false, false, false, false));
     assert!(ui.get_translating());
     assert_eq!(ui.get_query(), "tree");
     press(ui, Key::F1);
@@ -209,6 +233,114 @@ fn fixture() -> Vec<AppEntry> {
         .collect()
 }
 
+// Compare a weak app substring and an exact file stem against a real isolated index.
+fn verify_default_search(ui: &App, ctl: &presentation::Controller) {
+    let mut entries = fixture();
+    entries[3].name = "Sample report-00 viewer".into();
+    ctl.fixture(ui, entries);
+    let query = |s: &str| {
+        ui.set_query(s.into());
+        ui.invoke_command("edit".into());
+    };
+    let wait = || {
+        for _ in 0..400 {
+            ui.invoke_command("receive".into());
+            if ui.get_file_mode()
+                && ui
+                    .get_rows()
+                    .row_data(0)
+                    .is_some_and(|r| r.file && r.label == "report-00.txt")
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!(
+            "missing report, mode={} status={} rows={}",
+            ui.get_mode(),
+            ui.get_status(),
+            ui.get_rows().row_count()
+        );
+    };
+    query("128*3+50");
+    let calc = ui.get_rows().row_data(0).unwrap();
+    assert!(calc.calculation && calc.label == "434" && !ui.get_file_mode());
+    ctl.take_copies();
+    press(ui, Key::Return);
+    assert_eq!(ctl.take_copies(), ["434"]);
+    press(ui, Key::Tab);
+    assert_eq!(ui.get_query(), "434");
+    assert!(!ui.get_rows().iter().any(|r| r.calculation));
+    query("（１００＋２０）×０．８");
+    let row = ui.get_rows().row_data(0).unwrap();
+    assert!(row.calculation && row.label == "96");
+    ui.invoke_action("open".into(), row.id);
+    assert_eq!(ctl.take_copies(), ["96"]);
+    query("1/0");
+    press(ui, Key::Return);
+    assert!(ctl.take_copies().is_empty());
+    query("");
+    assert!(!ui.get_rows().iter().any(|r| r.calculation));
+    query("report-00");
+    assert!(!ui.get_file_mode() && ui.get_rows().row_data(0).unwrap().id == "sample-3");
+    query("report-00.txt");
+    wait();
+    assert_eq!(ui.get_mode(), "apps");
+    ui.invoke_command("apps".into());
+    assert!(!ui.get_file_mode() && ui.get_rows().row_count() == 0);
+    assert!(ui.get_app_miss());
+    assert_eq!(ui.get_cycle_shortcut(), "Tab");
+    assert!(!ui.get_web_key().is_empty());
+    press(ui, Key::Tab);
+    assert!(ui.get_file_mode() && !ui.get_app_miss());
+    ui.invoke_command("apps".into());
+    assert!(ui.get_app_miss());
+    query("report-00");
+    assert!(!ui.get_file_mode() && ui.get_rows().row_data(0).unwrap().id == "sample-3");
+    let modes = ui.get_modes();
+    query("report-00.txt");
+    assert!(ui.get_modes() == modes);
+    assert!(!ui.get_file_mode());
+    ui.invoke_command("translation".into());
+    assert!(ui.get_translating());
+    ui.invoke_command("apps".into());
+    assert!(!ui.get_file_mode() && ui.get_query() == "report-00.txt");
+    query("");
+    query("report-00.txt");
+    wait();
+    query("View");
+    assert!(!ui.get_file_mode());
+    press(ui, Key::F1);
+    let w = ctl.fixture_workspace();
+    w.set_query("智能模式".into());
+    w.invoke_action("@filter".into());
+    assert_eq!(w.get_groups().row_count(), 1);
+    w.invoke_action("search-strategy".into());
+    w.invoke_action("@close".into());
+    assert!(w.get_query().is_empty() && w.window().is_visible());
+    w.invoke_action("@close".into());
+    assert_eq!(ui.get_query(), "View");
+    query("report-00");
+    wait();
+    assert_eq!(ui.get_mode(), "apps");
+    query("View");
+    query("report-00");
+    press(ui, Key::DownArrow);
+    for _ in 0..20 {
+        ui.invoke_command("receive".into());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        !ui.get_file_mode(),
+        "background result stole manual selection"
+    );
+    assert!(ui.invoke_keyboard(Key::Return.into(), true, false, false, false));
+    wait();
+    assert_eq!(ui.get_mode(), "files");
+    query("View");
+    assert!(ui.get_file_mode());
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--secondary-preview") {
@@ -246,12 +378,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     && app.source == "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
             })
             .ok_or("Windows Calculator isn't available")?;
-        platform::apps::launch(&calc)?;
+        platform::apps::launch(&calc, false)?;
         println!("System accepted the Calculator activation");
         return Ok(());
     }
     let native = cfg!(target_os = "macos") && std::env::args().any(|arg| arg == "--mac-window");
     let foreground = std::env::args().any(|arg| arg == "--foreground-probe");
+    let auto_probe = foreground && std::env::args().any(|arg| arg == "--index-startup");
+    let verify_pin = std::env::args().any(|arg| arg == "--note-pin");
     let ui = components::window()?;
     let endpoint = platform::window::Endpoint::open(if foreground {
         "iGo-test-foreground"
@@ -304,13 +438,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "isolated sample",
         )?;
     }
-    let prefs = storage::Preferences {
+    let mut prefs = storage::Preferences {
         icons: native,
         // Optional for UI checks on a desktop in active use. The ordinary
         // lifecycle test and synthetic blur cases retain their original policy.
-        hide_on_blur: !native
-            || !std::env::args()
-                .any(|a| matches!(a.as_str(), "--keep-visible" | "--secondary-screen")),
+        hide_on_blur: !verify_pin
+            && (!native
+                || !std::env::args()
+                    .any(|a| matches!(a.as_str(), "--keep-visible" | "--secondary-screen"))),
         // An older build saved a drag. It must not position a new panel.
         position: (0.23, 0.55),
         tools: storage::Tools {
@@ -319,6 +454,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         },
         files: storage::FilePreferences {
+            auto_index: auto_probe,
             standard: [false; 3],
             extra: vec![reports.clone()],
             ..Default::default()
@@ -327,11 +463,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     // The interaction suite starts with the saved single-bar layout. It also
     // exercises bottom and split layouts through the real settings controls.
-    store.save_panel(&storage::Panel {
+    let mut panel = storage::Panel {
         status: false,
         ..Default::default()
-    })?;
+    };
+    if !native && !foreground && !verify_pin {
+        prefs.files.excluded.push(reports.join("ignored"));
+        // Existing profiles can have only chat selected and a custom prefix.
+        panel.apps = false;
+        panel.files = false;
+        panel.translation = false;
+        panel.note = false;
+        let mut old = storage::Interaction::default();
+        old.prefixes[3] = "!".into();
+        store.save_interaction(&old)?;
+    } else if foreground || verify_pin {
+        // The foreground probe samples solid palette pixels for painted frames.
+        store.save_interaction(&storage::Interaction {
+            frost: false,
+            ..Default::default()
+        })?;
+    }
+    store.save_panel(&panel)?;
     let ctl = presentation::install(&ui, store.clone(), prefs, String::new(), resident);
+    // Retain regression coverage for the fallback on hosts that cannot create a second window.
+    ctl.fixture_embedded_settings(!foreground);
     #[cfg(target_os = "macos")]
     if native {
         macos::verify(&ui, ctl)?;
@@ -346,7 +502,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::remove_dir_all(root)?;
         return Ok(());
     }
-    ui.show()?;
+    if auto_probe {
+        // Exercise the production timer without entering file mode or touching real user roots.
+        ctl.open(&ui)?;
+        assert!(!ctl.fixture_index());
+    } else {
+        ui.show()?;
+    }
     platform::window::place_on(&ui, Some(Default::default()), 0.5, 0.46);
     if !foreground {
         ui.set_reduced(true);
@@ -368,7 +530,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::io::stdout().flush()?;
         slint::run_event_loop_until_quit()?;
         ctl.shutdown();
+    } else if verify_pin {
+        // Raw window handles for the native editor become available only
+        // after Winit resumes. Keep the regular synchronous suite headless.
+        let panel = ui.clone_strong();
+        let ctl = std::rc::Rc::new(ctl);
+        let notes = ctl.clone();
+        slint::Timer::single_shot(Duration::from_millis(180), move || {
+            panel.invoke_activate();
+            note_pin::verify(&panel, &notes);
+            panel.invoke_command("note".into());
+            panel.invoke_command("note-detach".into());
+            slint::Timer::single_shot(Duration::from_millis(180), move || {
+                assert!(panel.get_detached());
+                panel.invoke_command("apps".into());
+                platform::window::resize(&panel, panel.get_desired(), true);
+                click_at(&panel, 550., 30.);
+                slint::Timer::single_shot(Duration::from_millis(180), move || {
+                    assert!(panel.get_home() && panel.get_detached());
+                    notes.fixture_timer_position(&panel);
+                    slint::quit_event_loop().unwrap();
+                });
+            });
+        });
+        slint::run_event_loop_until_quit()?;
+        ctl.shutdown();
+        ui.hide()?;
+        println!("Note input, paragraph pin, caret, home strip and unpin passed");
     } else {
+        update::verify(&ui, &ctl, &root);
+        chat_gate::verify(&ui);
+        ctl.fixture_enable_chat(&ui);
         panel::verify(&ui);
         verify_bindings(&ui);
         input_cases::verify_restore_switch(&ui, &ctl);
@@ -388,10 +580,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         press(&ui, Key::Return);
         assert!(ui.get_home());
         press(&ui, Key::Tab);
-        assert!(ui.get_file_mode() && ui.get_blank() && !ui.get_busy());
+        check_file_tips(&ui);
+        ui.set_search_hints(false);
+        assert!(!ui.get_file_tips() && ui.get_rows().row_count() == 0);
+        ui.set_search_hints(true);
         assert_eq!(ui.get_desired(), 426.);
-        assert_eq!((ui.get_selected(), ui.get_rows().row_count()), (-1, 0));
+        // The empty body is informational. Settings remain in the toolbar.
         click_at(&ui, 580., 125.);
+        check_file_tips(&ui);
+        ui.invoke_command("search-more".into());
+        ui.invoke_action("choose".into(), "1".into());
         assert!(ui.get_settings() && ui.get_category() == 3);
         assert_eq!(ui.get_detail_title(), "文件搜索");
         press(&ui, Key::Escape);
@@ -413,8 +611,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!(ui.get_file_mode() && ui.get_folders());
         assert_eq!(ui.get_query(), "项目/设计");
         ui.invoke_command("clear".into());
-        assert!(ui.get_blank() && !ui.get_busy());
+        assert!(ui.get_blank() && ui.get_folders());
         press(&ui, Key::Backspace);
+        assert!(ui.get_file_mode() && ui.get_folders());
         compose(&ui, "  ／/设计", true);
         assert!(ui.get_folders() && ui.get_file_mode());
         assert_eq!(ui.get_query(), "设计");
@@ -423,7 +622,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(ui.global::<Translation>().get_status(), "empty");
         press(&ui, Key::Tab);
         assert!(ui.get_chatting() && ui.get_blank());
-        press(&ui, Key::Backspace);
+        press(&ui, Key::Escape);
         press(&ui, Key::F1);
         press(&ui, Key::Tab);
         assert_eq!(ui.get_selected(), -2);
@@ -448,7 +647,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!(ui.get_home());
         press(&ui, Key::Return);
         assert!(ui.get_translating());
-        press(&ui, Key::Backspace);
+        press(&ui, Key::Escape);
         compose(&ui, "  ＃Light", true);
         assert_eq!(ui.get_query(), "Light");
         assert_eq!(ui.global::<Translation>().get_status(), "wait");
@@ -597,18 +796,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(ui.get_query(), "Light");
         ui.global::<Chat>().invoke_request("new".into());
         assert!(ui.get_query().is_empty());
-        press(&ui, Key::Backspace);
+        press(&ui, Key::Escape);
         let multiline = format!("标题\n{}\n末尾", "长段".repeat(1000));
         compose(&ui, &format!("@{multiline}"), true);
         assert_eq!(ui.get_query().as_str(), multiline);
         assert!(ui.get_has_lines());
         ui.global::<Chat>().invoke_request("new".into());
-        press(&ui, Key::Backspace);
+        press(&ui, Key::Escape);
         compose(&ui, "@#hello", true);
         assert_eq!(ui.get_query(), "#hello");
         assert!(ui.get_chatting());
         press(&ui, Key::Backspace);
-        assert_eq!(ui.get_query(), "#hello");
+        assert_eq!(ui.get_query(), "#hell");
+        assert!(ui.get_chatting());
+        ui.invoke_command("apps".into());
+        assert_eq!(ui.get_query(), "#hell");
         assert!(!ui.get_chatting() && !ui.get_translating());
         ui.invoke_command("clear".into());
         press(&ui, Key::F1);
@@ -629,6 +831,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             false
         ));
         assert_ne!(ui.get_status(), "正在打开…");
+        assert!(ui.get_file_mode() && ui.get_query() == "View");
+        press(&ui, Key::Escape);
         ui.invoke_command("clear".into());
         press(&ui, Key::F1);
         ui.invoke_action("option".into(), "cloud-config".into());
@@ -669,7 +873,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!(ui.invoke_keyboard(
             char::from(Key::Return).to_string().into(),
             true,
-            false,
+            true,
             false,
             false
         ));
@@ -718,19 +922,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!(ui.get_file_mode() && !ui.get_folders());
         assert_eq!((ui.get_anchor(), ui.get_cursor()), (6, 3));
         press(&ui, Key::Backspace);
-        assert!(ui.invoke_keyboard(
+        assert!(ui.get_file_mode());
+        assert_eq!(ui.get_query().as_str(), "设");
+        assert!(!ui.invoke_keyboard(
             char::from(Key::Backspace).to_string().into(),
             false,
             false,
             false,
             true
         ));
-        assert!(!ui.get_file_mode());
-        assert_eq!(ui.get_query().as_str(), "设计");
+        press(&ui, Key::Backspace);
+        assert!(ui.get_file_mode() && ui.get_query().is_empty());
+        check_file_tips(&ui);
         ui.invoke_command("clear".into());
         compose(&ui, "//设计", true);
         assert!(ui.get_file_mode() && ui.get_folders());
         assert_eq!(ui.get_query().as_str(), "设计");
+        press(&ui, Key::Escape);
+        assert!(ui.get_file_mode() && !ui.get_folders() && ui.get_query() == "设计");
+        ui.invoke_command("folders".into());
         press(&ui, Key::F1);
         ui.invoke_action("category".into(), "3".into());
         assert_eq!(ui.get_category(), 3);
@@ -745,7 +955,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!(ui.get_home() && !ui.get_collapsed());
         press(&ui, Key::Tab);
         assert!(!ui.get_file_mode() && !ui.get_files_enabled() && ui.get_translating());
-        press(&ui, Key::Backspace);
+        press(&ui, Key::Escape);
         ui.invoke_command("clear".into());
         compose(&ui, "/abc", true);
         assert_eq!(ui.get_query().as_str(), "/abc");
@@ -798,7 +1008,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         press(&ui, Key::F1);
         press(&ui, Key::Escape);
         assert_eq!((ui.get_selected(), ui.get_scroll()), (0, -490.));
-        press(&ui, Key::Escape);
+        ui.invoke_command("clear".into());
         // Refreshing a short result list leaves the viewport unchanged.
         let rows = fixture();
         ctl.fixture(&ui, rows[8..10].to_vec());
@@ -808,7 +1018,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ctl.fixture(&ui, rows[3..10].to_vec());
         assert_eq!(ui.get_selected(), 5);
         assert_eq!(ui.get_scroll(), 0.);
-        press(&ui, Key::Escape);
+        ui.invoke_command("clear".into());
         ctl.fixture(&ui, fixture());
         compose(&ui, "sheji", false);
         assert!(ui.get_composing());
@@ -853,7 +1063,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         click_at(&ui, 576., 120.);
         assert!(ui.get_rows().row_data(0).unwrap().favorite);
         ui.invoke_action("menu".into(), id.clone());
-        assert!(ui.get_actions().row_count() > 0);
+        assert_eq!(ui.get_actions().row_data(0).unwrap().id, "open");
+        assert_eq!(ui.get_actions().row_data(0).unwrap().label, "打开窗口");
+        let again = ui.get_actions().row_data(1).unwrap();
+        assert_eq!(again.id, "launch-app");
+        assert_eq!(again.label, "启动应用");
+        assert_eq!(ui.get_actions().row_data(2).unwrap().id, "star");
         press(&ui, Key::Escape);
         assert!(ui.get_menu().is_empty());
         assert_eq!(ui.get_query().as_str(), "设计");
@@ -873,7 +1088,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         press(&ui, Key::Escape);
         assert_eq!(ui.get_rows().row_count(), 0);
         assert_eq!(ui.get_selected(), -1);
-        press(&ui, Key::Escape);
+        ui.invoke_command("clear".into());
         assert!(ui.get_home());
         assert_eq!(ui.get_rows().row_data(0).unwrap().id.as_str(), "sample-1");
         assert_eq!(ui.get_result_first(), 0);
@@ -966,6 +1181,84 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         compose(&ui, "report", true);
         wait_reports();
+        // Selection leaves literal spaces to the editor, including key repeats.
+        let space = |repeat| ui.invoke_keyboard(" ".into(), false, false, false, repeat);
+        let preview = ui.global::<Preview>();
+        assert!(!space(false));
+        press(&ui, Key::DownArrow);
+        assert!(!space(false) && !space(true) && !space(false));
+        assert!(!preview.get_expanded());
+        ui.invoke_command("preview".into());
+        assert!(preview.get_expanded());
+        press(&ui, Key::DownArrow);
+        assert!(!preview.get_expanded() && ui.get_selected() == 2);
+        press(&ui, Key::DownArrow);
+        ui.invoke_command("preview".into());
+        assert!(preview.get_expanded());
+        assert_eq!(preview.get_item(), ui.get_rows().row_data(3).unwrap().id);
+        assert!(ui.invoke_keyboard(Key::Return.into(), true, true, false, false));
+        assert!(ui.get_translating() && ui.get_query() == "report");
+        press(&ui, Key::Escape);
+        wait_reports();
+        assert!(ui.get_file_mode() && ui.get_selected() == 3);
+        assert!(!space(false) && preview.get_expanded());
+        press(&ui, Key::Escape);
+        assert!(!preview.get_expanded() && ui.get_file_mode());
+        press(&ui, Key::Escape);
+        assert!(ui.get_selected() == 3 && ui.get_query() == "report");
+        assert!(!space(false));
+        platform::window::resize(&ui, ui.get_desired(), true);
+        let point_at = |row: i32| {
+            let y = ui.get_body_top()
+                + ui.get_result_top()
+                + (row as f32 + 0.5) * ui.get_result_stride();
+            ui.window().dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(130., y),
+            });
+        };
+        press(&ui, Key::F6);
+        point_at(3);
+        assert_eq!((ui.get_selected(), ui.get_tool_focus()), (3, -1));
+        press(&ui, Key::DownArrow);
+        point_at(3);
+        assert_eq!(
+            ui.get_selected(),
+            4,
+            "stationary pointer stole keyboard selection"
+        );
+        for row in [5, 2, 1, 0] {
+            point_at(row);
+            assert_eq!(ui.get_selected(), row);
+            assert!(!ui.get_keyboard_selection());
+        }
+        ui.invoke_select_text(1, 1);
+        press(&ui, Key::RightArrow);
+        assert!(!ui.global::<Preview>().get_expanded());
+        ui.invoke_select_text(0, 6);
+        press(&ui, Key::RightArrow);
+        assert!(!ui.global::<Preview>().get_expanded());
+        ui.invoke_select_text(6, 6);
+        press(&ui, Key::RightArrow);
+        assert!(ui.global::<Preview>().get_expanded());
+        point_at(2);
+        assert_eq!(
+            ui.get_selected(),
+            0,
+            "preview must follow explicit selection"
+        );
+        let double_height = ui.get_file_row_height();
+        for compact in [true, false] {
+            press(&ui, Key::F1);
+            edit_options(&ui, "files", &["file-rows"]);
+            press(&ui, Key::Escape);
+            wait_reports();
+            assert_eq!(ui.get_compact_files(), compact);
+            assert_eq!(ui.get_file_row_height() < double_height, compact);
+            assert_eq!(ui.get_query(), "report");
+            assert!(ui.global::<Preview>().get_expanded());
+        }
+        press(&ui, Key::Escape);
+        assert!(!ui.global::<Preview>().get_expanded());
         platform::window::resize(&ui, ui.get_desired(), true);
         scroll_down();
         press(&ui, Key::F1);
@@ -977,7 +1270,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let first = ui.get_rows().row_data(0).unwrap().id;
         let resume = |age: u64| {
             ctl.dismiss_fixture(&ui, Duration::from_secs(age));
+            let start = std::time::Instant::now();
             ui.invoke_command("show".into());
+            println!(
+                "Launcher recall after {age}s (simulated): {:?}",
+                start.elapsed()
+            );
             assert!(ui.window().is_visible());
         };
         resume(1);
@@ -988,8 +1286,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(ui.get_rows().row_data(0).unwrap().id, first);
         assert_eq!(ui.get_scroll(), -490.);
         assert!(ui.global::<Preview>().get_expanded());
-        press(&ui, Key::Escape);
         ui.invoke_command("clear".into());
+        check_file_tips(&ui);
+        compose(&ui, "report", true);
+        assert!(!ui.get_file_tips());
+        ui.invoke_select_text(0, 6);
+        compose(&ui, " \u{3000} ", true);
+        check_file_tips(&ui);
+        press(&ui, Key::F5);
+        for key in [Key::DownArrow, Key::Return, Key::RightArrow] {
+            ui.invoke_command("receive".into());
+            press(&ui, key);
+            check_file_tips(&ui);
+        }
+        ui.invoke_command("clear".into());
+        compose(&ui, "report", true);
+        wait_reports();
+        assert_eq!(ui.get_selected(), 0);
+        press(&ui, Key::F6);
+        ui.invoke_command("search-type".into());
+        assert_eq!(ui.get_tool_focus(), -1);
+        assert_eq!(ui.get_actions().row_count(), 7);
+        ui.invoke_action("choose".into(), "2".into());
+        ui.invoke_command("files".into());
+        assert_eq!(ui.get_file_scope(), "PDF");
+        ui.invoke_command("clear".into());
+        press(&ui, Key::Backspace);
+        assert!(ui.get_file_mode() && ui.get_query().is_empty());
+        assert_eq!(ui.get_file_scope(), "PDF");
+        check_file_tips(&ui);
+        press(&ui, Key::Escape);
+        assert!(ui.get_file_mode());
+        assert_eq!(ui.get_file_scope(), "文件与文件夹");
         compose(&ui, "never carry this", true);
         press(&ui, Key::F1);
         edit_options(&ui, "files", &["files"]);
@@ -1013,7 +1341,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         press(&ui, Key::Escape);
         press(&ui, Key::Escape);
         assert_eq!(ui.get_query(), "View");
-        ui.invoke_command("translation".into());
+        assert!(ui.get_translate_visible());
+        click_at(&ui, 527., 30.); // Translation icon, inside the shared button.
+        assert!(ui.get_translating() && !ui.get_translate_visible());
+        assert_eq!(ui.get_query(), "View");
         let tr = ui.global::<Translation>();
         tr.set_result("示例释义".into());
         tr.set_status("ready".into());
@@ -1025,6 +1356,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         press(&ui, Key::F1);
         resume(30);
         assert!(ui.get_home() && ui.get_query().is_empty());
+        assert!(!ui.get_translate_visible());
         ui.invoke_command("chat".into());
         assert!(ui.get_query().is_empty());
         ui.invoke_command("apps".into());
@@ -1047,9 +1379,72 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ctl.fixture_drag(&ui, (0.2, 0.25));
         resume(1);
         assert_eq!(ui.window().position(), origin);
+        // A recall can interrupt a running height animation. Never replay it
+        // after the saved page is restored, or after its 30-second expiry.
+        ui.set_reduced(false);
+        compose(&ui, "View", true);
+        let _ = ui.get_drawn();
+        resume(1);
+        assert_eq!(ui.get_query(), "View");
+        assert_eq!(ui.get_drawn(), ui.get_desired());
+        resume(31);
+        assert!(ui.get_collapsed() && ui.get_query().is_empty());
+        assert_eq!(ui.get_drawn(), ui.get_desired());
+        ctl.fixture_embedded_settings(false);
+        compose(&ui, "View", true);
+        press(&ui, Key::F1);
+        let workspace = ctl.fixture_workspace();
+        assert!(!ui.window().is_visible() && workspace.window().is_visible());
+        workspace.invoke_action("@page4".into());
+        assert!(workspace.get_show_index());
+        #[cfg(windows)]
+        if platform::files::service_preview() {
+            // Changing the preference alone must never launch the installer.
+            use storage::IndexEngine::*;
+            let before = ui.get_query();
+            for expected in [Standard, Fast, Auto] {
+                workspace.invoke_action("index-engine".into());
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while store.load()?.0.files.engine != expected {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "index setting was not persisted"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert_eq!(ui.get_query(), before);
+            }
+        }
+        workspace.invoke_action("files/all-local".into());
+        assert!(workspace.get_dirty());
+        workspace.invoke_action("@discard".into());
+        assert!(!workspace.get_dirty());
+        workspace.set_query("自动索引".into());
+        workspace.invoke_action("@filter".into());
+        assert_eq!(workspace.get_groups().row_count(), 1);
+        workspace.invoke_action("@page4".into());
+        if !workspace.get_listed() {
+            workspace.invoke_action("page-files".into());
+        }
+        assert!(!ui.get_auto_index());
+        workspace.invoke_action("auto-index".into());
+        assert!(ctl.fixture_index() && ui.get_auto_index());
+        ui.invoke_command("toggle-auto-index".into());
+        assert!(!ctl.fixture_index() && !ui.get_auto_index());
+        assert!(workspace.window().is_visible());
+        ui.invoke_command("toggle-auto-index".into());
+        assert!(ctl.fixture_index() && ui.get_auto_index());
+        workspace.invoke_action("auto-index".into());
+        assert!(!ctl.fixture_index() && !ui.get_auto_index());
+        workspace.invoke_action("@close".into());
+        assert!(!workspace.window().is_visible() && ui.window().is_visible());
+        assert_eq!(ui.get_drawn(), ui.get_desired());
+        assert_eq!(ui.get_query(), "View");
+        verify_default_search(&ui, &ctl);
         ctl.fixture_drag(&ui, (0.7, 0.3));
         ctl.shutdown();
         assert!(store.preview()? && store.quick_restore()?);
+        assert!(store.load_interaction()?.0.smart_search);
         let loaded = store.load()?.0;
         assert_eq!(loaded.position, (0.23, 0.55));
         assert_eq!(loaded.usage.recent, ["sample-1"]);

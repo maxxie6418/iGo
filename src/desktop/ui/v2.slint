@@ -1,9 +1,10 @@
 // V2 primitives. All dimensions are logical pixels. Keep business actions in callers.
 import { Palette, Metrics, IconButton } from "shared.slint";
+import { FileGlyph } from "preview.slint";
 
 export component DialogSurface inherits Rectangle {
     width: 492px; height: 296px;
-    background: Palette.overlay; border-radius: 11px;
+    background: Palette.overlay; border-radius: 14px;
     border-color: Palette.frost-line; border-width: Palette.frost ? 1px : 0px;
     drop-shadow-blur: Palette.frost ? (Palette.dark ? 14px : 13px) : 24px;
     drop-shadow-offset-y: Palette.frost ? 5px : 8px;
@@ -31,9 +32,29 @@ export component CloseButton inherits IconButton {
 
 export component SwitchMark inherits Rectangle {
     in property <bool> checked;
+    in property <bool> pressing;
     width: 36px; height: 21px; border-radius: 10.5px;
-    background: root.checked ? Palette.solid : Palette.outline;
-    Rectangle { x: root.checked ? 18px : 3px; width: 15px; height: 15px; border-radius: 7.5px; drop-shadow-offset-y: 1px; drop-shadow-blur: 2px; drop-shadow-color: #0001; background: Palette.on-primary; }
+    background: root.checked ? Palette.solid : Palette.ink.with-alpha(0.16);
+    border-width: 1px; border-color: Palette.edge;
+    animate background {duration: Palette.reduced ? 0ms : 165ms;}
+    Rectangle {
+        width: root.pressing && !Palette.reduced ? 19px : 15px;
+        x: root.checked ? parent.width - 3px - self.width : 3px;
+        height: 15px; border-radius: 7.5px;
+        drop-shadow-offset-y: 1px; drop-shadow-blur: 3px; drop-shadow-color: #00132835;
+        background: Palette.on-primary;
+        animate width {duration: Palette.reduced ? 0ms : 95ms; easing: ease-out;}
+        animate x {duration: Palette.reduced ? 0ms : 150ms; easing: ease-out;}
+    }
+}
+
+export component KeyHint inherits Rectangle {
+    in property <string> key;
+    width: max(18px, caption.preferred-width + 8px); height: 18px;
+    border-radius: 5px; border-width: 1px; border-color: Palette.key-edge;
+    background: Palette.key;
+    caption := Text {text: root.key; color: Palette.muted; font-size: 11px; font-weight: 500;}
+    if key == "" : Image {width: 12px; height: 12px; source: @image-url("icons/enter.svg"); colorize: Palette.muted;}
 }
 
 export component Action inherits Rectangle {
@@ -84,7 +105,7 @@ export component DialogFooter inherits Rectangle {
         enabled: !root.resettable || root.error == ""; choose=>{root.choose("save");} }
 }
 
-export struct MenuItem { id: string, label: string }
+export struct MenuItem { id: string, label: string, checked: bool }
 
 export component ContextMenu inherits Rectangle {
     in property <[MenuItem]> items;
@@ -97,17 +118,21 @@ export component ContextMenu inherits Rectangle {
     Text { x: 16px; y: 6px; height: 28px; width: parent.width - 32px; text: root.title;
         overflow: elide; vertical-alignment: center; color: Palette.muted; font-size: 13px; }
     Rectangle { x: 6px; y: 34px; height: 1px; width: parent.width - 12px; background: Palette.edge; }
-    background: Palette.overlay; border-color: Palette.edge; border-width: 1px; border-radius: 10px;
+    background: Palette.overlay; border-color: Palette.selection-edge; border-width: 1px; border-radius: 14px;
     drop-shadow-blur: Palette.frost ? (Palette.dark ? 14px : 13px) : 24px;
     drop-shadow-offset-y: Palette.frost ? 5px : 8px;
     drop-shadow-color: Palette.frost ? Palette.frost-depth : Palette.menu-shadow;
     for item[i] in root.items : Rectangle {
         x: 6px; y: 35px + i * Metrics.popup-row; height: Metrics.popup-row; width: parent.width - 12px;
-        accessible-role: button; accessible-label: item.label;
+        accessible-role: button; accessible-label: item.label + (item.checked ? " 已选" : "");
         accessible-action-default => {root.choose(i);}
-        background: root.selected == i ? Palette.light : transparent; border-radius: 7px;
-        private property <string> shortcut: item.id == "locate" ? "Ctrl + Shift + E" :
-            item.id == "copy" && root.copy-shortcut ? "Ctrl + C" : "";
+        background: root.selected == i ? Palette.selection : transparent; border-radius: 7px;
+        if item.checked : Image {
+            x: parent.width - 29px; width: 16px; height: 16px;
+            source: @image-url("icons/check.svg"); colorize: Palette.accent;
+        }
+        private property <string> shortcut: item.id == "locate" ? (Platform.os == OperatingSystemType.macos ? "⌘ ⇧ E" : "Ctrl + Shift + E") :
+            item.id == "copy" && root.copy-shortcut ? (Platform.os == OperatingSystemType.macos ? "⌘ C" : "Ctrl + C") : "";
         if item.id == "open" || self.shortcut != "" : Rectangle {
             private property <string> caption: parent.shortcut;
             x: parent.width - self.width - 10px; width: item.id == "open" ? 22px : key.preferred-width + 12px;
@@ -115,7 +140,13 @@ export component ContextMenu inherits Rectangle {
             if item.id == "open" : Image {width: 12px; height: 12px; source: @image-url("icons/enter.svg"); colorize: Palette.muted;}
             key := Text { text: parent.caption; font-size: 12px; color: Palette.muted; }
         }
-        Image {
+        if item.id.starts-with("toolbar-file-") || item.id == "toolbar-folders" : FileGlyph {
+            x: 9px; width: 17px; height: 17px;
+            folder: item.id == "toolbar-folders";
+            badge: item.id == "toolbar-file-pdf" ? "PDF" : item.id == "toolbar-file-docs" ? "W" :
+                item.id == "toolbar-file-image" ? "image" : item.id == "toolbar-file-zip" ? "ZIP" : "TXT";
+        }
+        if !item.id.starts-with("toolbar-file-") && item.id != "toolbar-folders" : Image {
             x: 10px; width: 16px; height: 16px;
             colorize: root.selected == i ? Palette.accent : Palette.text;
             source: item.id == "open" ? @image-url("icons/enter.svg") :
@@ -123,6 +154,10 @@ export component ContextMenu inherits Rectangle {
                 item.id == "star" ? @image-url("icons/star.svg") :
                 item.id == "folder-rename" ? @image-url("icons/rename.svg") :
                 item.id == "folder-replace" ? @image-url("icons/refresh.svg") :
+                item.id == "toolbar-refresh" ? @image-url("icons/refresh.svg") :
+                item.id == "toolbar-hold-window" ? @image-url("icons/pin.svg") :
+                item.id == "toolbar-scope" || item.id == "toolbar-settings" ? @image-url("icons/settings.svg") :
+                item.id == "toolbar-mixed" || item.id == "toolbar-all" ? @image-url("icons/apps.svg") :
                 item.id == "locate" ? @image-url("icons/folder.svg") : @image-url("icons/detach.svg");
         }
         Text {x: 36px; width: parent.width - (item.id == "locate" ? 144px : item.id == "copy" && root.copy-shortcut ? 110px : 76px); overflow: elide; text: item.label; font-size: Metrics.small-type;

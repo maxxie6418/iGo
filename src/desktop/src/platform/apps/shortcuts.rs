@@ -129,7 +129,7 @@ fn raw_target(path: &Path) -> Option<PathBuf> {
     expand(&target)
 }
 
-pub(super) fn verify_launch(path: &Path) -> Result<fs::File, Unavailable> {
+pub(super) fn verify_launch(path: &Path) -> Result<(fs::File, Option<PathBuf>), Unavailable> {
     let file = fs::File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -141,13 +141,16 @@ pub(super) fn verify_launch(path: &Path) -> Result<fs::File, Unavailable> {
         return Err(Unavailable::Unverified);
     }
     match ext(path).ok_or(Unavailable::Unverified)?.as_str() {
-        "exe" | "appref-ms" => Ok(file),
+        "exe" => Ok((file, Some(path.to_owned()))),
+        "appref-ms" => Ok((file, None)),
         "lnk" if meta.len() <= MAX_LINK => {
             let target = raw_target(path).ok_or(Unavailable::NoFileTarget)?;
             if ext(&target).is_none_or(|x| x == "lnk") || !checked_local(&target)?.is_file() {
                 return Err(Unavailable::Unverified);
             }
-            Ok(file)
+            let reusable = ext(&target).as_deref() == Some("exe")
+                && link_bytes(path).is_some_and(|bytes| plain_link(&bytes));
+            Ok((file, reusable.then_some(target)))
         }
         _ => Err(Unavailable::Unverified),
     }
@@ -227,6 +230,25 @@ fn collect_with(
 pub(super) struct Resources {
     location: Option<(String, i32)>,
     target: Option<PathBuf>,
+    arguments: String,
+}
+
+// Only parse local shortcut bytes already checked against the Start menu.
+// Do not resolve targets, open remote paths, or keep command lines in the cache.
+pub(super) fn launch_hint(path: &Path) -> Option<(String, String)> {
+    let data = match ext(path)?.as_str() {
+        "lnk" => link_icon(&link_bytes(path)?)?,
+        "exe" => return Some((path.file_stem()?.to_str()?.into(), String::new())),
+        _ => return None,
+    };
+    let target = data
+        .target
+        .as_deref()
+        .filter(|p| ext(p).as_deref() == Some("exe"))
+        .and_then(Path::file_stem)
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
+    Some((target.into(), data.arguments))
 }
 
 fn icon_file(file: &Path) -> bool {
@@ -292,11 +314,19 @@ pub(super) fn launch_signature(path: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+fn plain_link(bytes: &[u8]) -> bool {
+    // HasArguments / RunAsUser: preserve explicit launch semantics.
+    bytes
+        .get(20..24)
+        .is_some_and(|data| u32::from_le_bytes(data.try_into().unwrap()) & (0x20 | 0x2000) == 0)
+}
+
 pub(super) fn resources(path: &Path) -> Option<Resources> {
     match ext(path)?.as_str() {
         "exe" => Some(Resources {
             location: None,
             target: Some(path.to_owned()),
+            arguments: String::new(),
         }),
         "lnk" => {
             let bytes = link_bytes(path)?;
@@ -343,7 +373,7 @@ fn fixed_volume_hint(bytes: &[u8]) -> bool {
     letter.is_ascii_alphabetic() && unsafe { GetDriveTypeW(drive.as_ptr()) == DRIVE_FIXED }
 }
 
-// 只解析 .lnk 内的 LinkInfo / StringData。保留负资源 ID，不解析网络目标或执行参数。
+// 只解析 .lnk 内的 LinkInfo / StringData。参数仅用于入口分类，不解析网络目标或执行参数。
 fn link_icon(bytes: &[u8]) -> Option<Resources> {
     let dword =
         |offset| Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize);
@@ -383,6 +413,7 @@ fn link_icon(bytes: &[u8]) -> Option<Resources> {
     }
     let target = target.as_deref().and_then(expand);
     let unicode = flags & 0x80 != 0;
+    let mut arguments = String::new();
     for bit in [4, 8, 16, 32, 64] {
         if flags & bit == 0 {
             continue;
@@ -391,28 +422,33 @@ fn link_icon(bytes: &[u8]) -> Option<Resources> {
         pos += 2;
         let end = pos + count * if unicode { 2 } else { 1 };
         let field = bytes.get(pos..end)?;
-        if bit == 64 && count > 0 {
-            let location = if unicode {
+        if matches!(bit, 32 | 64) && count > 0 {
+            let text = if unicode {
                 let units: Vec<_> = field
                     .as_chunks::<2>()
                     .0
                     .iter()
                     .map(|p| u16::from_le_bytes([p[0], p[1]]))
                     .collect();
-                String::from_utf16(&units).ok()?
+                String::from_utf16(&units).ok()
             } else {
-                std::str::from_utf8(field).ok()?.to_string()
+                std::str::from_utf8(field).ok().map(str::to_owned)
             };
-            return Some(Resources {
-                location: Some((location, dword(0x38)? as i32)),
-                target,
-            });
+            if bit == 64 {
+                return Some(Resources {
+                    location: Some((text?, dword(0x38)? as i32)),
+                    target,
+                    arguments,
+                });
+            }
+            arguments = text.unwrap_or_default();
         }
         pos = end;
     }
     Some(Resources {
         location: None,
         target,
+        arguments,
     })
 }
 
@@ -476,4 +512,27 @@ fn rejected_icon_location_does_not_discard_local_target() {
     assert!(source.explicit().is_none());
     data.pop();
     assert!(link_icon(&data).is_none());
+}
+
+#[test]
+fn shortcut_arguments_are_separate_from_target_and_icon() {
+    let mut data = vec![0u8; 0x4c];
+    data[0] = 0x4c;
+    data[4..20].copy_from_slice(&[1, 20, 2, 0, 0, 0, 0, 0, 192, 0, 0, 0, 0, 0, 0, 70]);
+    data[20] = 2 | 16 | 32 | 64 | 128;
+    let target = b"C:\\Sample\\Tool.exe\0";
+    for field in [28 + target.len() as u32, 28, 1, 0, 28, 0, 0] {
+        data.extend(field.to_le_bytes());
+    }
+    data.extend(target);
+    for value in [r"C:\示例目录", "--uninstall", r"C:\Sample\Tool.ico"] {
+        data.extend((value.encode_utf16().count() as u16).to_le_bytes());
+        data.extend(value.encode_utf16().flat_map(u16::to_le_bytes));
+    }
+    assert!(!plain_link(&data));
+    let fields = link_icon(&data).unwrap();
+    assert_eq!(fields.arguments, "--uninstall");
+    assert_eq!(fields.target.unwrap(), Path::new(r"C:\Sample\Tool.exe"));
+    assert_eq!(fields.location.unwrap().0, r"C:\Sample\Tool.ico");
+    assert!(link_icon(&data[..data.len() - 3]).is_none());
 }

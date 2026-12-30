@@ -190,6 +190,67 @@ namespace IGoDelivery
             Console.WriteLine("Verified background resume on upgrade, cancellation and rollback, preserving reminders.");
         }
 
+        static void CheckOnlineUpgrade(string root, Dictionary<string, byte[]> lite)
+        {
+            string local = Path.Combine(root, "online-upgrade");
+            var paths = new Layout(local, Path.Combine(local, "menu"));
+            var user = new FixtureEntries();
+            var deploy = new Deployment(paths, user);
+            var old = new Dictionary<string, byte[]>(lite);
+            old["iGo.exe"] = Encoding.UTF8.GetBytes("old version");
+            foreach (var name in Layout.Payload.Skip(2)) old[name] = Encoding.UTF8.GetBytes(name);
+            deploy.Install(old, "old", true);
+            var before = user.Read();
+            user.FailRegistration = true;
+            Refuses(() => deploy.Install(lite, "failed", true, null, true), "online update should roll back");
+            Check(before.Files.All(pair => Guard.Hash(paths.Target(pair.Key)) == pair.Value), "lost original files");
+            deploy.Install(lite, "new", true, null, true);
+            Check(user.Login && user.Read().Version == "new" && Layout.Payload.Skip(2).All(name =>
+                user.Read().Files[name] == before.Files[name] && Guard.Hash(paths.Target(name)) == before.Files[name]),
+                "online update dropped existing dictionary");
+            File.AppendAllText(paths.Target("dictionary/NOTICE.txt"), "personal edit");
+            Refuses(() => deploy.Install(lite, "changed", true, null, true), "accepted changed dictionary");
+            Console.WriteLine("Verified in-app upgrade preserves existing local dictionary files and ownership.");
+        }
+
+        // Inert data only. The callbacks do not touch another process, the
+        // actual registry, the user's profile, or any system-wide locks.
+        internal static void CheckPortableUpdate(string root)
+        {
+            string dir = Path.Combine(root, "便携版 100% [local]");
+            string exe = Seed(dir, "iGo.exe"), readme = Seed(dir, "Readme.txt");
+            string words = Seed(dir, "dictionary/zh-en.isd");
+            string old = Guard.Hash(exe), registered = null;
+            var data = Encoding.UTF8.GetBytes("new portable program");
+            int stops = 0;
+            Action<Action> stop = prepare => { prepare(); stops++; };
+            Action<Action> locked = action => action();
+            var launches = new List<string>();
+            Action restart = () => launches.Add(Guard.Hash(exe));
+            Action update = () => PortableUpdate.Apply(exe, data, () => registered, stop, locked, restart);
+            registered = dir;
+            Refuses(update, "portable update in an installed location");
+            registered = null;
+            Refuses(() => PortableUpdate.Apply(readme, data, () => null, stop, locked, restart), "arbitrary path");
+            Check(stops == 0, "invalid request interrupted running program");
+            Refuses(() => PortableUpdate.Apply(exe, data, () => null, prepare => {
+                prepare();
+                throw new IOException("refused quit");
+            }, locked, restart), "ignored quit refusal");
+            Check(Guard.Hash(exe) == old && launches.Count == 0, "refusal changed the original");
+            Refuses(() => PortableUpdate.Apply(exe, data, () => null, stop, locked, () => {
+                if (Guard.Hash(exe) != old) throw new IOException("simulated launch failure");
+                restart();
+            }), "swallowed failed restart");
+            Check(Guard.Hash(exe) == old && launches.SequenceEqual(new[] { old }), "portable rollback");
+            update();
+            Check(File.ReadAllBytes(exe).SequenceEqual(data) && launches.Count == 2 &&
+                launches[1] == Guard.Hash(exe), "portable restart");
+            Check(Guard.Hash(readme) == old && Guard.Hash(words) == old &&
+                Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Length == 3, "portable neighbours or cleanup");
+            Console.WriteLine("Verified portable update refusal, replacement, rollback and file preservation.");
+        }
+
         static void CheckCustomLocation(string root, Dictionary<string, byte[]> lite, Dictionary<string, byte[]> updated)
         {
             var local = Path.Combine(root, "location-profile");
@@ -435,6 +496,8 @@ namespace IGoDelivery
             pack["iGo.exe"] = Encoding.UTF8.GetBytes("updated-version");
             CheckSetupFlow(root, lite, pack);
             CheckRunningUpgrade(root, lite, pack);
+            CheckOnlineUpgrade(root, lite);
+            CheckPortableUpdate(root);
             CheckCustomLocation(root, lite, pack);
             string embedded = paths.Target("dictionary/zh-en.isd");
             string baidu = "iGo/rewrite/https/fanyi-api.baidu.com/443:" + Hex("/api/trans/vip/translate\0" + "123456");

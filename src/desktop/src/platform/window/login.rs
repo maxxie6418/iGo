@@ -103,7 +103,7 @@ fn command_for(current: &Path, location: &str, uninstall: &str) -> Option<String
         .then(|| format!("\"{}\" --login", exe.display()))
 }
 
-fn installed_command() -> Result<Option<String>, String> {
+pub(crate) fn installed_command() -> Result<Option<String>, String> {
     let Some(location) = read(INSTALL, w!("InstallLocation"))? else {
         return Ok(None);
     };

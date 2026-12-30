@@ -13,19 +13,44 @@ use crate::platform::window::shortcut_names;
 
 pub const DEFAULT_POSITION: (f32, f32) = (0.5, 0.46);
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexEngine {
+    #[default]
+    Auto,
+    Standard,
+    Fast,
+}
+impl IndexEngine {
+    fn automatic(&self) -> bool {
+        *self == Self::Auto
+    }
+}
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct FilePreferences {
+    #[serde(skip_serializing_if = "IndexEngine::automatic")]
+    pub engine: IndexEngine,
     pub enabled: bool,
     pub standard: [bool; 3],
     pub extra: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub all_local: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto_index: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<PathBuf>,
 }
 impl Default for FilePreferences {
     fn default() -> Self {
         Self {
+            engine: IndexEngine::Auto,
             enabled: true,
             standard: [true; 3],
             extra: vec![],
+            all_local: false,
+            auto_index: false,
+            excluded: vec![],
         }
     }
 }
@@ -62,7 +87,8 @@ pub struct Preferences {
     pub position: (f32, f32),
     pub usage: Usage,
     pub search: SearchPolicy,
-    #[serde(skip_serializing_if = "FilePreferences::unchanged")]
+    // Older profiles omitted the whole section for on-demand, selected folders.
+    #[serde(default, skip_serializing_if = "FilePreferences::unchanged")]
     pub files: FilePreferences,
 }
 fn is_true(value: &bool) -> bool {
@@ -82,7 +108,12 @@ impl Default for Preferences {
             position: DEFAULT_POSITION,
             usage: Usage::default(),
             search: SearchPolicy::default(),
-            files: FilePreferences::default(),
+            files: FilePreferences {
+                all_local: true,
+                auto_index: true,
+                engine: IndexEngine::Standard,
+                ..Default::default()
+            },
         }
     }
 }

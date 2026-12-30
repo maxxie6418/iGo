@@ -91,6 +91,10 @@ public static class DeskProbe{
         if(!Owned(p,w)||!PostMessageW(w,msg,(IntPtr)a,(IntPtr)b))throw new Exception("Lost owned note window");
     }
     public static bool Front(Process p,IntPtr w)=> Owned(p,w)&&(GetWindowLongPtrW(w,-20)&8)!=0;
+    public static bool OffTaskbar(Process p,IntPtr w){
+        const long TOOLWINDOW=0x80, APPWINDOW=0x40000, NOACTIVATE=0x8000000;
+        return Owned(p,w) && (GetWindowLongPtrW(w,-20)&(TOOLWINDOW|APPWINDOW|NOACTIVATE))==TOOLWINDOW;
+    }
     public static void Hover(Process p,IntPtr w,int x,int y){
         int dpi=Size(p,w)[2];
         Post(p,w,512,0,(((y*dpi+48)/96)<<16)|((x*dpi+48)/96));
@@ -384,6 +388,7 @@ foreach ($round in 1,2) {
             Wait-Paper {(Get-Paper) -ne [IntPtr]::Zero} 'detach'
             $desk=Get-Paper
             Wait-Paper {(Get-Editor $desk) -eq $edit} 'desktop editor retained'
+            Wait-Paper {[DeskProbe]::OffTaskbar($app,$desk)} 'editable paper without a taskbar button'
             Wait-Paper {(Get-Editor $w) -ne [IntPtr]::Zero -and (Get-Editor $w) -ne $edit} 'editable Launcher mirror'
             Wait-Paper {[DeskProbe]::FoldCorner($app,$desk)} 'native fold cutout'
             Save-Paper $desk '02-paper'
@@ -396,6 +401,7 @@ foreach ($round in 1,2) {
             Test-PaperChrome '04-idle' $false
             [DeskProbe]::Click($app,$desk,288,14)
             Wait-Paper {[DeskProbe]::Front($app,$desk)} 'topmost'
+            Wait-Paper {[DeskProbe]::OffTaskbar($app,$desk)} 'topmost paper off taskbar'
             if ($CheckComposition) {
                 [DeskProbe]::MakeRoom($app,$desk)
                 Test-ComposedPaper '02-detached'
@@ -434,6 +440,7 @@ foreach ($round in 1,2) {
             [DeskProbe]::Click($app,$desk,152,14)
             Wait-Paper {([DeskProbe]::Size($app,$desk))[0] -lt $dpi} 'fold'
             Save-Paper $desk '06-fold'
+            Wait-Paper {[DeskProbe]::OffTaskbar($app,$desk)} 'folded paper off taskbar'
             [DeskProbe]::Click($app,$desk,11,33)
             Wait-Paper {(Get-Editor $desk) -eq $edit} 'unfold'
             [WindowProbe]::Wake($app)
@@ -444,6 +451,7 @@ foreach ($round in 1,2) {
             Start-Sleep -Milliseconds 350
             if ([WindowProbe]::Visible($app)) { [WindowProbe]::Key($app,$main,27) }
             Wait-Paper {![WindowProbe]::Visible($app)} 'hide launcher'
+            Wait-Paper {[DeskProbe]::OffTaskbar($app,$desk)} 'paper alone off taskbar'
             [DeskProbe]::Edit($app,$edit)
             Wait-Paper {[DeskProbe]::Text($app,$edit).StartsWith('OK  OK')} 'hidden launcher editing'
             Start-Sleep -Milliseconds 700
@@ -457,6 +465,7 @@ foreach ($round in 1,2) {
         } else {
             Wait-Paper {(Get-Paper) -ne [IntPtr]::Zero} 'restore'
             $desk=Get-Paper
+            Wait-Paper {[DeskProbe]::OffTaskbar($app,$desk)} 'restored paper off taskbar'
             if (![DeskProbe]::Front($app,$desk) -or ![DeskProbe]::Text($app,(Get-Editor $desk)).StartsWith('OK')) {throw 'Restore lost changes'}
             $size=[DeskProbe]::Size($app,$desk)
             $closeX=[int]($size[0]*96/$size[2])-18

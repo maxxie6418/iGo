@@ -18,7 +18,7 @@ fn network(e: curl::Error) -> &'static str {
 
 pub(super) fn request_bytes(
     addr: &Endpoint,
-    request: Request<'_>,
+    mut request: Request<'_>,
     cancel: &AtomicBool,
     mut consume: impl FnMut(&[u8]) -> Result<bool>,
 ) -> Result<()> {
@@ -63,6 +63,7 @@ pub(super) fn request_bytes(
     client.http_headers(list).map_err(network)?;
 
     let code = Cell::new(0);
+    let mut location = String::new();
     let mut total = 0;
     let mut finished = None;
     let result = {
@@ -73,10 +74,18 @@ pub(super) fn request_bytes(
         transfer
             .header_function(|line| {
                 if line.starts_with(b"HTTP/") {
+                    location.clear();
                     let n = std::str::from_utf8(line)
                         .ok()
                         .and_then(|s| s.split_ascii_whitespace().nth(1)?.parse::<u32>().ok());
                     code.set(n.unwrap_or(0));
+                } else if (300..400).contains(&code.get())
+                    && line.len() <= 16 * 1024
+                    && let Ok(header) = std::str::from_utf8(line)
+                    && let Some((key, value)) = header.split_once(':')
+                    && key.eq_ignore_ascii_case("location")
+                {
+                    location = value.trim().to_owned();
                 }
                 true
             })
@@ -87,7 +96,7 @@ pub(super) fn request_bytes(
                 let outcome = active(cancel)
                     .and_then(|_| status(code.get()))
                     .and_then(|_| {
-                        if total > MAX_BYTES {
+                        if total > request.limit() {
                             Err("服务响应过长，已停止接收")
                         } else {
                             consume(part)
@@ -106,6 +115,9 @@ pub(super) fn request_bytes(
         transfer.perform()
     };
     active(cancel)?;
+    if (300..400).contains(&code.get()) {
+        return request.redirect(code.get(), location);
+    }
     if let Some(result) = finished {
         return result;
     }

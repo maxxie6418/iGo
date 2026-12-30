@@ -1,16 +1,23 @@
 //! Settings, the favorite picker and a brief dismissal share one return format.
 use super::{Page, State};
 use crate::App;
-use slint::{Model, SharedString};
+use slint::{ComponentHandle, Model, SharedString};
 
 pub(super) struct ReturnTo {
     pub(super) page: Page,
+    pub(super) height: f32,
     query: SharedString,
     anchor: i32,
     cursor: i32,
     target: Option<(SharedString, i32)>,
     lost: bool,
     scroll: f32,
+    stride: f32,
+    preview: bool,
+    apps_only: bool,
+    scope: igo_core::files::FileScope,
+    files: bool,
+    choosing: bool,
     editing: bool,
 }
 impl State {
@@ -21,7 +28,7 @@ impl State {
             .map(|r| (r.id, r.slot));
         let mut scroll = ui.get_scroll();
         // A second dismissal can precede the first verified file batch.
-        if self.page == Page::Files
+        if ui.get_file_mode()
             && target.is_none()
             && let Some((path, wanted)) = self.files.suspend_target(scroll)
         {
@@ -30,12 +37,19 @@ impl State {
         }
         ReturnTo {
             page: self.page,
+            height: ui.get_desired(),
             query: ui.get_query(),
             anchor: ui.get_anchor(),
             cursor: ui.get_cursor(),
             target,
             lost: self.lost_selection,
             scroll,
+            stride: ui.get_result_stride(),
+            preview: ui.global::<crate::Preview>().get_expanded() || self.files.preview_pending(),
+            apps_only: self.intent.apps_only,
+            scope: self.files.scope,
+            files: ui.get_file_mode(),
+            choosing: self.choosing_result,
             editing: ui.get_editing(),
         }
     }
@@ -62,6 +76,8 @@ impl State {
             return;
         }
         self.page = r.page;
+        self.intent.apps_only = r.apps_only;
+        self.choosing_result = r.choosing;
         ui.set_query(r.query);
         ui.invoke_select_text(r.anchor, r.cursor);
         ui.set_editing(r.editing);
@@ -76,9 +92,13 @@ impl State {
             Page::Note => {
                 self.render(ui, false);
             }
-            Page::Files => {
+            Page::Files | Page::Home if r.files && self.enabled(Page::Files) => {
+                self.files.scope = r.scope;
+                self.files.resume_preview(r.preview);
+                let row = r.scroll / r.stride.max(1.);
+                let stride = ui.get_file_row_height();
                 self.files
-                    .restore(r.target.map(|(id, _)| id.to_string()), r.scroll);
+                    .restore(r.target.map(|(id, _)| id.to_string()), row * stride);
                 self.render(ui, false);
             }
             _ => {
@@ -98,5 +118,20 @@ impl State {
             }
         }
         ui.invoke_activate();
+    }
+
+    pub(super) fn return_from_tool(&mut self, ui: &App) {
+        if let Some(saved) = self.tool_origin.take()
+            && self.enabled(saved.page)
+        {
+            if saved.query == ui.get_query() {
+                self.leave_mode(ui);
+                self.restore_page(ui, saved);
+            } else {
+                self.switch(ui, saved.page);
+            }
+            return;
+        }
+        self.switch(ui, self.first_page());
     }
 }

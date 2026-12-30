@@ -1,11 +1,13 @@
-//! Application search uses display names only. Source paths and launch arguments
-//! never enter the matching keys. The caller keeps the selected stable ID.
+//! Search by display name, aliases and explicit launcher purpose. Never index
+//! raw paths or arguments. The caller keeps the selected stable ID.
 use crate::AppEntry;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) mod aliases;
+mod launcher;
 use aliases::{Aliases, Query};
+use launcher::Launcher;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -59,6 +61,7 @@ impl Default for SearchPolicy {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rank {
     Exact,
+    Product,
     Prefix,
     Substring,
     AliasExact,
@@ -66,21 +69,41 @@ enum Rank {
     AliasSubstring,
 }
 
+impl Rank {
+    fn quality(self) -> u8 {
+        match self {
+            Self::Exact | Self::Product => 10,
+            Self::Prefix => 8,
+            Self::AliasExact => 7,
+            Self::Substring => 6,
+            Self::AliasPrefix => 5,
+            Self::AliasSubstring => 4,
+        }
+    }
+}
+
 struct Keys {
     index: usize,
     name: Box<str>,
     aliases: Aliases,
+    launcher: Launcher,
     #[cfg(target_os = "macos")]
     bundle_name: Option<Aliases>,
 }
 
 impl Keys {
-    fn new(index: usize, entry: &AppEntry) -> Self {
+    fn new(
+        index: usize,
+        entry: &AppEntry,
+        hint: Option<(String, String)>,
+        names: &HashSet<String>,
+    ) -> Self {
         let name = entry.name.trim();
         Self {
             index,
             name: name.to_lowercase().into(),
             aliases: Aliases::new(name),
+            launcher: Launcher::new(entry, hint, names),
             // Finder shows a localized name. Also index the bundle name, never its parent path.
             #[cfg(target_os = "macos")]
             bundle_name: (entry.kind == crate::AppKind::Bundle)
@@ -92,8 +115,16 @@ impl Keys {
     }
 
     fn rank(&self, q: &str, aliases: &mut Query) -> Option<Rank> {
-        if q.is_empty() || self.name.as_ref() == q {
+        if q.is_empty() {
+            return Some(Rank::Exact);
+        }
+        if self.launcher.auxiliary() {
+            return self.launcher.explicit(&self.name, q);
+        }
+        if self.name.as_ref() == q {
             Some(Rank::Exact)
+        } else if self.launcher.product(q) {
+            Some(Rank::Product)
         } else if self.name.starts_with(q) {
             Some(Rank::Prefix)
         } else if self.name.contains(q) {
@@ -117,10 +148,39 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn new(entries: Vec<AppEntry>) -> Self {
+        Self::with_launch_hints(entries, |_| None)
+    }
+
+    /// Classify known launcher targets and switches once on the discovery worker.
+    /// The callback supplies a target basename and arguments, discarded immediately.
+    pub fn with_launch_hints(
+        entries: Vec<AppEntry>,
+        mut hint: impl FnMut(&AppEntry) -> Option<(String, String)>,
+    ) -> Self {
+        let mut siblings = HashMap::<_, HashSet<String>>::new();
+        fn group(app: &AppEntry) -> Option<&std::path::Path> {
+            (app.kind == crate::AppKind::Shortcut)
+                .then(|| std::path::Path::new(&app.source).parent())
+                .flatten()
+        }
+        for app in &entries {
+            if let Some(parent) = group(app) {
+                siblings
+                    .entry(parent)
+                    .or_default()
+                    .insert(app.name.trim().to_lowercase());
+            }
+        }
+        let empty = HashSet::new();
         let mut keys: Vec<_> = entries
             .iter()
             .enumerate()
-            .map(|(i, item)| Keys::new(i, item))
+            .map(|(i, item)| {
+                let names = group(item)
+                    .and_then(|parent| siblings.get(parent))
+                    .unwrap_or(&empty);
+                Keys::new(i, item, hint(item), names)
+            })
             .collect();
         // Establish deterministic tie order once. Keep entries in source order.
         keys.sort_unstable_by(|a, b| {
@@ -153,6 +213,20 @@ impl Catalog {
     /// Return indices into this catalog. Rank always wins over usage. Within
     /// a rank, prefer favorites, then recent launches, then name and stable ID.
     pub fn search(&self, query: &str, usage: &Usage, policy: &SearchPolicy) -> Vec<usize> {
+        self.search_scored(query, usage, policy)
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Preserve app-only ordering. Quality describes each match for comparison
+    /// with file results and is independent of favorites and recent launches.
+    pub fn search_scored(
+        &self,
+        query: &str,
+        usage: &Usage,
+        policy: &SearchPolicy,
+    ) -> Vec<(usize, u8)> {
         let q = query.trim().to_lowercase();
         let mut aliases = Query::new(&q, policy.pinyin);
         let mut favorites = HashSet::new();
@@ -176,7 +250,9 @@ impl Catalog {
             }
         }
         hits.sort_by_key(|&(rank, ordinary, recency, _)| (rank, ordinary, recency));
-        hits.into_iter().map(|(_, _, _, i)| i).collect()
+        hits.into_iter()
+            .map(|(rank, _, _, i)| (i, rank.quality()))
+            .collect()
     }
 }
 
@@ -221,6 +297,125 @@ mod tests {
             .into_iter()
             .map(|i| catalog.entries()[i].id.as_str())
             .collect()
+    }
+
+    #[test]
+    fn trusted_products_beat_incidental_hits_but_not_literal_names() {
+        let catalog = Catalog::new(vec![
+            app("shell", "PowerShell"),
+            app("editor", "Adobe Photoshop 2026"),
+            app("other", "PS Tools"),
+            app("literal", "PS"),
+            app("learn", "Photoshop Tutorials"),
+        ]);
+        let mut usage = Usage::default();
+        usage.toggle_favorite("other");
+        let policy = SearchPolicy::default();
+        let hits = catalog.search_scored("PS", &usage, &policy);
+        assert_eq!(hits[..3], [(3, 10), (1, 10), (2, 8)]);
+        assert!(hits.contains(&(0, 7)));
+        assert!(!hits.contains(&(4, 10)));
+    }
+
+    #[test]
+    fn maintenance_is_only_found_by_explicit_intent_and_not_raw_arguments() {
+        let catalog = Catalog::with_launch_hints(
+            vec![
+                app("main", "网易云音乐"),
+                app("remove", "卸载网易云音乐"),
+                app("repair", "网易云音乐"),
+                app("helper", "网易云音乐配置工具"),
+                app("other", "其他应用"),
+                app("electron", "通信工具"),
+            ],
+            |a| {
+                let (target, args) = match a.id.as_str() {
+                    "repair" => ("cloudmusic", "--repair --secret=private"),
+                    "other" => ("unins000", ""),
+                    "electron" => ("Update", "--processStart Tool.exe"),
+                    _ => return None,
+                };
+                Some((target.into(), args.into()))
+            },
+        );
+        let search = |q: &str| ids(&catalog, q, &Usage::default(), &SearchPolicy::default());
+        assert_eq!(search("网易云音乐"), ["main"]);
+        assert_eq!(search("网易云音乐卸载"), ["remove"]);
+        assert_eq!(search("卸载网易云音乐"), ["remove"]);
+        assert_eq!(search("网易云音乐修复"), ["repair"]);
+        assert_eq!(search("网易云音乐配置"), ["helper"]);
+        assert!(search("其他应用").is_empty());
+        assert_eq!(search("其他应用卸载"), ["other"]);
+        assert_eq!(search("通信工具"), ["electron"]);
+        assert!(search("private").is_empty());
+        assert!(search("unins000").is_empty());
+        assert_eq!(search("").len(), 6);
+        assert_eq!(catalog.get("repair").unwrap().name, "网易云音乐");
+    }
+
+    #[test]
+    fn launch_identity_works_without_matching_parent_paths_or_changing_labels() {
+        let catalog = Catalog::with_launch_hints(
+            vec![
+                app("shortcut", "图像工具"),
+                app(
+                    "bundle:com.adobe.illustrator:/Applications/App.app",
+                    "矢量工具",
+                ),
+                app(
+                    "package:Example.Tool_123456789abcd!Application",
+                    "城市道路路牌管理工具",
+                ),
+            ],
+            |a| (a.id == "shortcut").then(|| ("Photoshop".into(), String::new())),
+        );
+        let matches = |q| catalog.search_scored(q, &Usage::default(), &SearchPolicy::default());
+        assert_eq!(matches("ps"), [(0, 10)]);
+        assert_eq!(matches("ai").first(), Some(&(1, 10)));
+        assert_eq!(matches("路牌"), [(2, 6)]);
+        assert!(matches("applications").is_empty());
+        assert!(matches("123456789abcd").is_empty());
+    }
+
+    #[test]
+    fn adjacent_msi_product_switches_and_ambiguous_utility_titles() {
+        let catalog = Catalog::with_launch_hints(
+            vec![
+                app("msi1", "管理套件"),
+                app("msi2", "绘图套件"),
+                app("msi3", "打印套件"),
+                app("not-msi", "独立工具"),
+                app("editor", "照片修复"),
+                app("other/photos", "照片"),
+                app("fix", "修复大师"),
+                app("base", "示例套件"),
+                app("repair", "示例套件修复"),
+            ],
+            |a| {
+                let (target, args) = match a.id.as_str() {
+                    "msi1" => ("MsiExec", "/X{12345678-ABCD-1234-5678-123456789abc} /quiet"),
+                    "msi2" => ("msiexec", "-x{12345678-abcd-1234-5678-123456789abc}"),
+                    "msi3" => ("msiexec", "/x {12345678-abcd-1234-5678-123456789abc}"),
+                    "not-msi" => ("tool", "/x{12345678-abcd-1234-5678-123456789abc}"),
+                    _ => return None,
+                };
+                Some((target.into(), args.into()))
+            },
+        );
+        let search = |q: &str| ids(&catalog, q, &Usage::default(), &SearchPolicy::default());
+        for (name, id) in [
+            ("管理套件", "msi1"),
+            ("绘图套件", "msi2"),
+            ("打印套件", "msi3"),
+        ] {
+            assert!(search(name).is_empty());
+            assert_eq!(search(&format!("{name}卸载")), [id]);
+        }
+        assert_eq!(search("独立工具"), ["not-msi"]);
+        assert!(search("照片").contains(&"editor"));
+        assert_eq!(search("大师"), ["fix"]);
+        assert_eq!(search("示例套件"), ["base"]);
+        assert_eq!(search("示例套件修复"), ["repair"]);
     }
 
     #[test]

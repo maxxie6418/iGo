@@ -25,8 +25,16 @@ public static class WindowProbe
         return data.Resident;
     }
     public const int SingleHeight = 60, ExpandedHeight = 426;
-    // The blue tile at x=25,y=19 is outside the planet and ring artwork.
-    public static bool Logo(int bgr) => bgr >= 0 && ((bgr >> 16) & 255) - (bgr & 255) > 90;
+    // Sample the left stroke and red dot of the bare G, clear of both edges.
+    public static bool Logo(Func<int,int,int> pixel) =>
+        (pixel(21,30) == 0x232321 || pixel(21,30) == 0xf5fafb) && pixel(40,40) == 0x2b55ff;
+    public static bool Selected(int bgr, bool dark) {
+        // Selection is alpha-blended. Allow one rounding step per channel.
+        int expected = dark ? 0x46423e : 0xedeae6;
+        for (int shift = 0; shift <= 16; shift += 8)
+            if (Math.Abs(((bgr >> shift) & 255) - ((expected >> shift) & 255)) > 1) return false;
+        return true;
+    }
     public sealed class Panel {
         public IntPtr Handle;
         public int Left, Top, Width, Height, Dpi, Space;
@@ -195,7 +203,7 @@ public static class WindowProbe
             double scale = panel.Dpi / 96.0;
             int inset = panel.Px(tab ? 40 : floating ? 48 : 0);
             CheckCorners(region, 0, inset, panel.Width, panel.Height,
-                         (shape == "reminder" ? 14 : 15) * scale, false);
+                         (shape == "reminder" ? 14 : 20) * scale, false);
             if (tab || floating) {
                 int left = panel.Px(tab ? 16 : 140);
                 int right = panel.Px(tab ? 376 : 500);
@@ -219,7 +227,7 @@ public static class WindowProbe
             DeleteObject(region);
         }
     }
-    // With a live media session the clear button sits 8px before the player.
+    // The clear button sits beside the player, or at the right edge without it.
     // Locate the divider at both ends, outside text, glyphs and hover effects.
     public static int ClearCenter(Panel panel, Func<int,int,int> pixel) {
         int paper = pixel(panel.Px(348),panel.Px(14));
@@ -230,7 +238,7 @@ public static class WindowProbe
                     return divider - 8 - 14;
             }
         }
-        return 613;
+        return 612;
     }
     // A direct query has no toolbar. After an explicit mode change, app
     // results stay beneath a toolbar even when the query is cleared.
@@ -243,25 +251,39 @@ public static class WindowProbe
             if (dc == IntPtr.Zero) return false;
             int Pixel(int x, int y) => GetPixel(dc, panel.Px(x), panel.Px(y));
             int paper = Pixel(348,14);
-            if (paper != 0xffffff && paper != 0x2a2320) return false;
-            if (state == "home") return Logo(Pixel(25,19));
-            bool dark = paper != 0xffffff;
+            if (state == "home") return Logo(Pixel);
+            // Centered 492x296 settings sheet. Check both the switch and save
+            // button before directing input at any part of the sheet.
+            if (state == "pinyin-on" || state == "pinyin-off") {
+                int top = (int)Math.Round(panel.Height * 48.0 / panel.Dpi) - 148;
+                return top >= 0 && Pixel(490,top+268) == 0xe48221
+                    && Pixel(407,top+268) == 0xf5f3f1
+                    && Pixel(520,top+70) == (state == "pinyin-on" ? 0xe48221 : 0xffffff);
+            }
+            if (paper != 0xf8f6f4 && paper != 0x2d2924) return false;
+            bool dark = paper == 0x2d2924;
             int selected = dark ? 0x5f3d19 : 0xfff5e7;
+            bool AppsActive(int y) => Pixel(484,y) == (dark ? 0x4e4039 : 0xffffff)
+                && Pixel(511,y) == (dark ? 0x3f3a34 : 0xf2ede8);
+            int bottom = (int)Math.Round(panel.Height * 96.0 / panel.Dpi) - 18;
             switch (state) {
                 case "prompt": return Pixel(15,121) == paper && Pixel(23,121) == selected;
-                case "selected": return Pixel(15,121) == selected;
-                case "first": return Pixel(15,89) == selected;
+                case "selected": return Selected(Pixel(15,121),dark);
+                case "first": return Selected(Pixel(15,89),dark);
+                case "appearance": return Pixel(131,161) == (dark ? 0x221e1a : 0xffffff)
+                    && Pixel(109,161) == selected;
+                case "mode-settings": return !dark && Pixel(131,237) == 0xffffff
+                    && Pixel(109,237) == selected && Pixel(525,119) == 0xe48221;
                 case "settings":
-                    return Pixel(131,121) == (dark ? 0x241e1b : 0xfaf9f8) &&
+                    return Pixel(131,121) == (dark ? 0x221e1a : 0xffffff) &&
                         (Pixel(109,121) == selected ||
                         (panel.Height > panel.Px(161) && Pixel(109,161) == selected));
                 case "browse":
                 case "results":
-                    if (Pixel(457,73) != (dark ? 0x614d40 : 0xffffff)
-                        || Pixel(484,73) != (dark ? 0x3a312d : 0xf5f3f1)) return false;
+                    if (!AppsActive(73) && !AppsActive(bottom)) return false;
                     goto case "blank";
                 case "direct":
-                    if (Pixel(484,73) == (dark ? 0x3a312d : 0xf5f3f1)) return false;
+                    if (AppsActive(73) || AppsActive(bottom)) return false;
                     goto case "edited";
                 case "blank":
                 case "edited":
@@ -355,12 +377,12 @@ public static class WindowProbe
         }
     }
 
-    // The only mouse target is a settings row. Refuse a list of the same height:
-    // both the selected tab and the sidebar must match the light palette.
+    // Confirm the selected sidebar tab before opening app details or choosing
+    // the dark segment. Never click the first row on the general page.
     public static void ToggleFirstSetting(Process p, Panel panel, bool searchTab) {
         Check(p, panel);
         var current = Visible(p);
-        int tabY = searchTab ? 161 : 121;
+        int tabY = searchTab ? 237 : 161;
         if (current == null || current.Handle != panel.Handle || !current.Expanded
             || current.Height < current.Px(tabY + 12))
             throw new Exception("Settings geometry changed");
@@ -369,13 +391,23 @@ public static class WindowProbe
         try {
             if (dc == IntPtr.Zero ||
                 GetPixel(dc, current.Px(109), current.Px(tabY)) != 0xfff5e7 ||
-                GetPixel(dc, current.Px(131), current.Px(tabY)) != 0xfaf9f8)
+                GetPixel(dc, current.Px(131), current.Px(tabY)) != 0xffffff ||
+                (searchTab && GetPixel(dc,current.Px(525),current.Px(119)) != 0xe48221))
                 throw new Exception("Settings tab not confirmed; click refused");
         } finally {
             if (dc != IntPtr.Zero) ReleaseDC(current.Handle, dc);
             if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old);
         }
-        int point = current.Px(580) | (current.Px(121) << 16);
+        ClickSetting(p,current,580,121);
+    }
+    public static void DisablePinyin(Process p, Panel panel, bool save) {
+        if (!Matches(p,panel,save ? "pinyin-off" : "pinyin-on"))
+            throw new Exception("Pinyin detail sheet not confirmed; click refused");
+        int top = (int)Math.Round(panel.Height * 48.0 / panel.Dpi) - 148;
+        ClickSetting(p,panel,save ? 490 : 520,top + (save ? 268 : 70));
+    }
+    static void ClickSetting(Process p, Panel current, int x, int y) {
+        int point = current.Px(x) | (current.Px(y) << 16);
         Post(p, current, 0x200, 0, point);
         Post(p, current, 0x201, 1, point);
         Post(p, current, 0x202, 0, point);

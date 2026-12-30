@@ -1,7 +1,7 @@
 //! A hidden panel keeps only a short-lived return point. Searches, previews,
 //! media subscriptions and online requests do not run in the background.
 use super::{Page, State, window};
-use crate::{App, Preview};
+use crate::App;
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode};
 use std::time::{Duration, Instant};
 
@@ -9,7 +9,6 @@ const RESUME_FOR: Duration = Duration::from_secs(30);
 
 struct Hidden {
     since: Instant,
-    preview: bool,
 }
 
 #[derive(Default)]
@@ -36,33 +35,74 @@ impl State {
         self.visibility.pending_blur = false;
     }
 
+    // Slint retains both the native size and the animation target while hidden.
+    // Break any in-flight interpolation, even if a fast recall has the same target.
+    pub(super) fn reveal_launcher(
+        &self,
+        ui: &App,
+        restore_settings: bool,
+    ) -> Result<(), slint::PlatformError> {
+        ui.set_presenting(true);
+        ui.set_parked(true);
+        let _ = (ui.get_drawn(), ui.get_pane_position());
+        if !ui.window().is_visible() {
+            let metrics = ui.global::<crate::Metrics>();
+            let height = if restore_settings {
+                ui.get_desired()
+            } else if let Some(saved) = self.previous.as_ref().filter(|s| self.enabled(s.page)) {
+                saved.height
+            } else if self.panel.apps {
+                ui.get_initial_home_height()
+            } else {
+                metrics.get_panel_height()
+            };
+            ui.window()
+                .set_size(slint::LogicalSize::new(metrics.get_panel_width(), height));
+            if let Err(error) = ui.show() {
+                Self::finish_reveal(ui);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_reveal(ui: &App) {
+        ui.set_parked(false);
+        // Evaluate lazy animation bindings at zero duration before re-enabling
+        // in-session transitions. A queued resize will now read the final value.
+        let _ = (ui.get_drawn(), ui.get_pane_position());
+        ui.set_presenting(false);
+    }
+
     pub(super) fn show(&mut self, ui: &App) {
         self.cancel_blur();
         // The event loop may have slept through the deadline.
         self.expire_hidden(ui);
-        if !ui.window().is_visible()
-            && let Err(e) = ui.show()
-        {
+        if self.visibility.hidden.is_none() {
+            self.previous = None;
+        }
+        if let Err(e) = self.reveal_launcher(
+            ui,
+            self.visibility.hidden.is_some() && self.page == Page::Settings,
+        ) {
             crate::platform::error(&format!("无法呼出 iGo {e}"));
             return;
         }
         self.visibility.expiry.stop();
         self.placement = None;
         self.place_window(ui);
-        if let Some(hidden) = self.visibility.hidden.take() {
+        if self.visibility.hidden.take().is_some() {
             if self.page == Page::Settings {
                 // Keep the live settings form and its original Back destination.
                 self.render(ui, true);
             } else if let Some(saved) = self.previous.take() {
-                if saved.page == Page::Files {
-                    self.files.resume_preview(hidden.preview);
-                }
                 self.restore_page(ui, saved);
             }
         } else {
             self.previous = None;
             self.change(ui, Page::Home);
         }
+        Self::finish_reveal(ui);
         window::resize(ui, ui.get_desired(), true);
         self.bind_layout(ui);
         self.refresh_reminders(ui);
@@ -110,6 +150,8 @@ impl State {
             self.toast(ui, "窗口无法收起，请重试");
             return;
         }
+        ui.set_held(false);
+        self.dragging_file = false;
         self.conceal_reminder_editor(ui);
         #[cfg(target_os = "macos")]
         if !ui.get_detached() && !self.reminder_visible() {
@@ -125,13 +167,11 @@ impl State {
         self.timer.stop();
         ui.set_notice("".into());
         if resumable && self.quick_restore {
-            let preview = ui.global::<Preview>().get_expanded() || self.files.preview_pending();
             if self.page != Page::Settings {
                 self.suspend_page(ui);
             }
             self.visibility.hidden = Some(Hidden {
                 since: Instant::now(),
-                preview,
             });
             after(&self.visibility.expiry, RESUME_FOR, ui, "expire-hidden");
         } else {
@@ -146,6 +186,8 @@ impl State {
         self.visibility.expiry.stop();
         self.previous = None;
         self.add_origin = None;
+        self.tool_origin = None;
+        self.choosing_result = false;
         self.language.leave(ui);
         if self.prefs.tools.chat {
             if self.quick_restore {
@@ -186,7 +228,11 @@ impl State {
 
     pub(super) fn schedule_blur(&mut self, ui: &App) {
         self.visibility.pending_blur = false;
-        if self.prefs.hide_on_blur && ui.window().is_visible() {
+        if self.prefs.hide_on_blur
+            && !ui.get_held()
+            && !self.dragging_file
+            && ui.window().is_visible()
+        {
             self.visibility.retries = 3;
             after(
                 &self.visibility.blur,
@@ -198,7 +244,11 @@ impl State {
     }
 
     pub(super) fn check_blur(&mut self, ui: &App) {
-        if !self.prefs.hide_on_blur || !ui.window().is_visible() {
+        if !self.prefs.hide_on_blur
+            || ui.get_held()
+            || self.dragging_file
+            || !ui.window().is_visible()
+        {
             return;
         }
         self.apply_blur(ui, window::other_app_active(ui));

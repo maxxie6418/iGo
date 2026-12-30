@@ -169,6 +169,49 @@ fn old_preferences_keep_values_and_default_to_hide_on_blur() {
     assert_eq!(store.load().unwrap().0, prefs);
 }
 
+#[test]
+fn new_profiles_index_all_disks_but_legacy_profiles_keep_their_choices() {
+    let sandbox = Sandbox::new();
+    let store = &sandbox.0;
+    let custom = store.root.join("项目");
+    let excluded = custom.join("临时");
+    let defaults = store.load().unwrap().0;
+    assert_eq!(defaults.files.standard, [true; 3]);
+    assert!(defaults.files.all_local && defaults.files.auto_index);
+    assert_eq!(defaults.files.engine, IndexEngine::Standard);
+    assert!(defaults.files.excluded.is_empty());
+    store.save(&defaults).unwrap();
+    assert_eq!(store.load().unwrap().0, defaults);
+    let old: Preferences = serde_json::from_str("{}").unwrap();
+    assert!(!old.files.all_local && !old.files.auto_index);
+    assert_eq!(old.files, FilePreferences::default());
+    assert!(serde_json::to_value(&old).unwrap().get("files").is_none());
+
+    let legacy = serde_json::json!({
+        "enabled": true, "standard": [true, false, true], "extra": [&custom]
+    });
+    let raw = bytes(serde_json::json!({ "files": legacy })).unwrap();
+    fs::write(store.primary(), raw).unwrap();
+    let (mut prefs, warning) = store.load().unwrap();
+    assert!(warning.is_empty());
+    assert_eq!(serde_json::to_value(&prefs.files).unwrap(), legacy);
+    prefs.files.all_local = true;
+    prefs.files.excluded.push(excluded.clone());
+    store.save(&prefs).unwrap();
+    let reopened = Store::isolated(store.root.clone());
+    let mut files = reopened.load().unwrap().0.files;
+    assert!(files.all_local);
+    assert_eq!(files.standard, [true, false, true]);
+    assert_eq!(files.extra, [custom]);
+    assert_eq!(files.excluded, [excluded]);
+    files.all_local = false;
+    prefs.files = files;
+    reopened.save(&prefs).unwrap();
+    assert_eq!(store.load().unwrap().0, prefs);
+    prefs.files.excluded.clear();
+    assert_eq!(serde_json::to_value(&prefs.files).unwrap(), legacy);
+}
+
 thread_local! {
     static INTERRUPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -518,10 +561,12 @@ fn interaction_settings_round_trip_and_recover_without_changing_panel() {
     let panel = fs::read(store.root.join("panel.json")).unwrap();
     first.keys[0] = "F8".into();
     first.hotkey = Some("Ctrl+Alt+J".into());
-    first.search_hints = true;
+    first.search_hints = false;
+    first.compact_files = true;
     assert!(first.show_paths);
     first.show_paths = false;
     let old: Interaction = serde_json::from_str(r#"{"show_paths":false}"#).unwrap();
+    assert!(!old.compact_files && !old.show_paths);
     assert!(old.show_dock && old.show_menu_bar);
     first.show_dock = false;
     first.show_menu_bar = false;

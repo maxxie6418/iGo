@@ -1,34 +1,40 @@
 import { Palette, Metrics } from "shared.slint";
-import { PathTip } from "entries.slint";
+
+component WebShortcutTip inherits Rectangle {
+    in property <string> value;
+    width: min(482px, natural.preferred-width + 22px);
+    height: min(116px, content.preferred-height + 12px);
+    border-radius: 6px; background: Palette.tooltip;
+    natural := Text { visible: false; text: root.value; font-size: 12px; }
+    content := Text {
+        x: 10px; y: 6px; width: parent.width - 20px; height: parent.height - 12px;
+        text: root.value; color: Palette.on-primary; font-size: 12px;
+        wrap: char-wrap; overflow: elide;
+    }
+}
 
 export component WebAction inherits Rectangle {
     in property <string> engine;
     in property <string> shortcut;
+    in property <image> browser;
     callback run();
-    width: 90px; height: 28px; border-radius: 6px;
-    background: hit.has-hover ? Palette.light : transparent;
+    width: 42px; height: 30px;
     accessible-role: button; accessible-label: "用 " + engine + " 搜索";
     accessible-action-default => { root.run(); }
-    Image { x: 7px; width: 16px; height: 16px; source: @image-url("icons/globe.svg"); colorize: hit.has-hover ? Palette.accent : Palette.muted; }
-    Text { x: 28px; font-size: 12px; color: hit.has-hover ? Palette.accent : Palette.muted;
-        text: root.shortcut; width: parent.width - 26px; overflow: elide;
+    Rectangle { x: 0; width: 1px; background: Palette.outline; }
+    Rectangle {
+        x: 12px; width: 30px; border-radius: 15px;
+        background: hit.has-hover ? Palette.light : transparent;
+        if root.browser.width > 0 : Image {width: 24px; height: 24px; source: root.browser;}
+        if root.browser.width == 0 : Image {
+            width: 20px; height: 20px; source: @image-url("icons/globe.svg");
+            colorize: hit.has-hover ? Palette.accent : Palette.muted;
+        }
     }
     hit := TouchArea {
+        x: 12px; width: 30px;
         mouse-cursor: pointer; clicked => { root.run(); }
-        Tooltip { PathTip { value: root.accessible-label + "  " + root.shortcut; } }
-    }
-}
-
-export component NoteTitle inherits Rectangle {
-    in property<string> caption;
-    callback append();
-    Rectangle {
-        x: parent.width - 89px; width: 89px; height: 28px; border-radius: 6px;
-        background: hit.has-hover ? Palette.light : transparent;
-        accessible-role: button; accessible-label:root.caption; accessible-action-default => { root.append(); }
-        Image {x: 8px; source: root.caption=="置顶" ? @image-url("icons/pin.svg") : @image-url("icons/plus.svg"); colorize: hit.has-hover ? Palette.accent : Palette.muted; width: 16px; height: 16px;}
-        Text {x: 29px; text: root.caption; font-size: 13px; color: hit.has-hover ? Palette.accent : Palette.muted;}
-        hit := TouchArea { mouse-cursor: pointer; clicked=>{root.append();} }
+        Tooltip { WebShortcutTip { value: root.accessible-label + "  " + root.shortcut; } }
     }
 }
 
@@ -49,16 +55,17 @@ export component NoteBar inherits Rectangle {
         height: 25px; border-radius: 5px;
         accessible-role: button; accessible-label: op.title;
         accessible-action-default => {root.format(op.name);}
-        background: root.paper ? (pressed || hit.has-hover ? Palette.paper-active : transparent) :
-            marked ? Palette.pin-red.with-alpha(0.10) : pressed ? Palette.light : hit.has-hover ? Palette.hover : transparent;
+        background: marked ? Palette.pin-red.with-alpha(0.10) :
+            root.paper ? (pressed || hit.has-hover ? Palette.paper-active : transparent) :
+            pressed ? Palette.light : hit.has-hover ? Palette.hover : transparent;
         Image {
-            source: op.art; width: 16px; height: 16px;
+            source: parent.marked ? @image-url("icons/pin-active.svg") : op.art; width: 16px; height: 16px;
             transform-rotation: op.name == "pin" ? 35deg : 0deg;
-            colorize: root.paper ? (pressed || hit.has-hover ? Palette.paper-accent : Palette.paper-muted) :
-                marked ? Palette.pin-red : pressed || hit.has-hover ? Palette.accent : Palette.text;
+            colorize: marked ? Palette.pin-red :
+                root.paper ? (pressed || hit.has-hover ? Palette.paper-accent : Palette.paper-muted) :
+                pressed || hit.has-hover ? Palette.accent : Palette.text;
         }
         hit := TouchArea { mouse-cursor: pointer; clicked=>{root.format(op.name);}
-            Tooltip { PathTip { value: op.title; } }
         }
     }
 }

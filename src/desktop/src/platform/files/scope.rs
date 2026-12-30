@@ -11,7 +11,11 @@ use std::{
     },
     path::{Path, PathBuf},
 };
-use windows_sys::Win32::{Storage::FileSystem::*, System::WindowsProgramming::DRIVE_FIXED};
+use windows_sys::Win32::{
+    Globalization::{CSTR_EQUAL, CompareStringOrdinal},
+    Storage::FileSystem::*,
+    System::WindowsProgramming::DRIVE_FIXED,
+};
 
 /// In-memory identity for a *result*, never stored in a name index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,35 +83,7 @@ const RECALL: u32 =
 const CLOUD: u32 = 0x9000001A;
 const CLOUD_MASK: u32 = 0x0000F000;
 
-pub(super) fn valid_name(name: &str) -> bool {
-    if name.is_empty()
-        || name.ends_with([' ', '.'])
-        || name
-            .chars()
-            .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c))
-    {
-        return false;
-    }
-    let base = name.split('.').next().unwrap_or_default().trim_end();
-    if base.len() > 8 {
-        return true;
-    }
-    let base = base.to_ascii_uppercase();
-    if matches!(
-        base.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
-    ) {
-        return false;
-    }
-    !["COM", "LPT"].iter().any(|prefix| {
-        base.strip_prefix(prefix).is_some_and(|n| {
-            matches!(
-                n,
-                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
-    })
-}
+pub(super) use igo_indexer::valid_name;
 
 fn disk_path(path: &Path) -> Option<PathBuf> {
     // 禁止 UNC、设备、流、相对和可折叠片段。先检查原文，不用 components 丢弃 "."。
@@ -137,13 +113,45 @@ pub(super) fn under(path: &Path, root: &Path) -> bool {
     let (Some(p), Some(r)) = (path.to_str(), root.to_str()) else {
         return false;
     };
-    !r.is_empty()
-        && p.get(..r.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r))
+    if r.is_empty() {
+        return false;
+    }
+    let prefix = p.get(..r.len());
+    if prefix.is_some_and(|s| s.eq_ignore_ascii_case(r))
         && (p.len() == r.len() || r.ends_with('\\') || p.as_bytes()[r.len()] == b'\\')
+    {
+        return true;
+    }
+    if r.is_ascii() && prefix.is_some_and(str::is_ascii) && !r.contains('/') && !p.contains('/') {
+        return false;
+    }
+    // Unicode case changes can change the UTF-8 length. Compare by component
+    // with Windows' ordinal mapping and require a complete directory boundary.
+    let mut components = path.components();
+    root.components().all(|part| {
+        let Some(name) = components.next() else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (name.as_os_str().to_str(), part.as_os_str().to_str()) else {
+            return false;
+        };
+        if a.eq_ignore_ascii_case(b) {
+            return true;
+        }
+        if a.is_ascii() && b.is_ascii() {
+            return false;
+        }
+        let a: Vec<_> = a.encode_utf16().collect();
+        let b: Vec<_> = b.encode_utf16().collect();
+        // SAFETY: both buffers contain exactly the stated number of UTF-16 units.
+        unsafe {
+            CompareStringOrdinal(a.as_ptr(), a.len() as i32, b.as_ptr(), b.len() as i32, 1)
+                == CSTR_EQUAL
+        }
+    })
 }
 
-pub(super) fn excluded(path: &Path, dirs: &[PathBuf]) -> bool {
+pub fn excluded(path: &Path, dirs: &[PathBuf]) -> bool {
     dirs.iter().any(|dir| under(path, dir))
 }
 

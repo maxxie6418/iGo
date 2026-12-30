@@ -1,6 +1,8 @@
 //! Bridge Win32 notifications to the Slint controller without re-entering
 //! a mutable controller borrow during SendMessageW or SetFocus.
+mod clocks;
 mod menu;
+mod pin;
 mod slash;
 
 use super::{App, Control, ime, re, stream};
@@ -41,6 +43,10 @@ pub(super) struct Hooks {
     slash: slash::Picker,
     menu: Cell<Option<menu::Menu>>,
     pub(super) hint_color: Cell<u32>,
+    pub(super) pin_color: Cell<u32>,
+    pin: Cell<Option<usize>>,
+    clocks: clocks::Clocks,
+    pub(super) dark: Cell<bool>,
     hint_visible: Cell<bool>,
     pending: Arc<AtomicU8>,
 }
@@ -67,6 +73,10 @@ impl Hooks {
             slash: Default::default(),
             menu: Cell::new(None),
             hint_color: Cell::new(0),
+            pin_color: Cell::new(0),
+            pin: Cell::new(None),
+            clocks: Default::default(),
+            dark: Cell::new(false),
             hint_visible: Cell::new(false),
             pending: Arc::default(),
         });
@@ -169,6 +179,15 @@ impl Hooks {
     // A single multi-line operation can emit many notifications. Changed
     // also updates the selection, so only post the strongest event once.
     fn refresh(&self, changed: bool) {
+        // RichEdit may redraw only the glyphs or the selection. Remove any
+        // old trailing line after a delete, reflow, undo or mirrored edit.
+        if (self.pin.get().is_some() || !self.clocks.borrow().is_empty())
+            && let Some(edit) = self.edit()
+        {
+            unsafe {
+                InvalidateRect(edit.0, null_mut(), 0);
+            }
+        }
         if self.receiving.get() {
             return;
         }
@@ -474,6 +493,21 @@ impl Hooks {
                     x: lp as i16 as i32,
                     y: (lp >> 16) as i16 as i32,
                 };
+                if let Some(id) = self.clock_at(edit, pt) {
+                    let op = if self.paper.get() {
+                        format!("alarm:edit:{id}")
+                    } else {
+                        let mut point = pt;
+                        unsafe {
+                            Gdi::MapWindowPoints(edit.0, self.parent.get(), &mut point, 1);
+                        }
+                        format!("alarm:main-edit:{}:{}:{id}", point.x, point.y)
+                    };
+                    let _ = self
+                        .ui
+                        .upgrade_in_event_loop(move |ui| ui.invoke_command(op.into()));
+                    return true;
+                }
                 if edit.click(pt).is_some() {
                     unsafe {
                         SetFocus(edit.0);
@@ -571,6 +605,12 @@ unsafe extern "system" fn subclass(
     }
     if msg == WM_PAINT && state.child.get() == hwnd {
         state.hint(Control(hwnd));
+    }
+    if matches!(msg, WM_PAINT | WM_PRINTCLIENT) && state.child.get() == hwnd {
+        if let Some(index) = state.pin.get() {
+            pin::paint(Control(hwnd), index, state.pin_color.get(), wp as Gdi::HDC);
+        }
+        state.paint_clocks(Control(hwnd), wp as Gdi::HDC);
     }
     // With auto-hide disabled, reactivation may initially focus the top-level
     // HWND. Restore the document only when it owned focus before deactivation.

@@ -37,7 +37,7 @@ fn inline_mask() -> re::CFM_MASK {
 }
 
 impl Control {
-    fn document(self) -> Option<re::ITextDocument> {
+    pub(super) fn document(self) -> Option<re::ITextDocument> {
         let mut ole = std::ptr::null_mut::<std::ffi::c_void>();
         self.send(re::EM_GETOLEINTERFACE, 0, (&raw mut ole) as isize);
         if ole.is_null() {

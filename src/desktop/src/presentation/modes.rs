@@ -1,13 +1,13 @@
 use super::{Page, State};
 use crate::{App, Translation};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel, platform::Key};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, platform::Key};
 
 impl State {
     pub(super) fn enabled(&self, page: Page) -> bool {
         match page {
             Page::Files => self.panel.files && self.prefs.files.enabled,
             Page::Translation => self.panel.translation && self.prefs.tools.translate(),
-            Page::Chat => self.panel.chat && self.prefs.tools.chat,
+            Page::Chat => self.chat_available && self.panel.chat && self.prefs.tools.chat,
             Page::Note => self.panel.note,
             Page::Settings => true,
             _ => self.panel.apps,
@@ -28,7 +28,7 @@ impl State {
         .filter(|&p| self.enabled(p))
     }
     pub(super) fn render_modes(&mut self, ui: &App) {
-        fn name(p: Page) -> SharedString {
+        fn name(p: Page) -> &'static str {
             match p {
                 Page::Files => "files",
                 Page::Translation => "translation",
@@ -36,7 +36,6 @@ impl State {
                 Page::Note => "note",
                 _ => "apps",
             }
-            .into()
         }
         ui.set_has_apps(self.panel.apps);
         ui.set_noting(self.page == Page::Note);
@@ -52,12 +51,22 @@ impl State {
                     super::shortcuts::normalize(ch).to_string() == self.v2.prefixes[4]
                 });
         ui.set_pin_writing(pin);
-        ui.set_minimal(self.page == Page::Home && (!self.browsing || pin));
+        // Keep the toolbar and row origin stable when a query changes category.
+        ui.set_minimal(
+            self.page == Page::Home
+                && ((!self.browsing && ui.get_query().trim().is_empty()) || pin),
+        );
         ui.set_translating(self.page == Page::Translation);
         ui.set_chatting(self.page == Page::Chat);
-        ui.set_mode(name(self.page));
-        let modes = self.mode_pages().map(name).collect::<Vec<_>>();
-        ui.set_modes(ModelRc::new(VecModel::from(modes)));
+        ui.set_mode(name(self.page).into());
+        // Replacing an unchanged model rebuilds every toolbar button on each edit.
+        if !ui.get_modes().iter().eq(self.mode_pages().map(name)) {
+            let modes = self
+                .mode_pages()
+                .map(|p| SharedString::from(name(p)))
+                .collect::<Vec<_>>();
+            ui.set_modes(ModelRc::new(VecModel::from(modes)));
+        }
         self.media.sync(
             ui,
             self.prefs.tools.media && self.page != Page::Settings && ui.window().is_visible(),
@@ -101,12 +110,19 @@ impl State {
         }
     }
     pub(super) fn leave_mode(&mut self, ui: &App) {
+        self.cancel_probe();
         if self.page == Page::Note {
             self.hide_note(ui);
         }
-        if self.page == Page::Files {
+        if ui.get_file_mode() {
             self.close_preview(ui);
-            self.files.stop();
+            self.files.suspend(
+                (self.prefs.files.all_local
+                    || self.prefs.files.auto_index
+                    || self.workspace.active())
+                    && self.prefs.files.enabled
+                    && self.panel.files,
+            );
         }
         if matches!(self.page, Page::Translation | Page::Chat) {
             self.language.leave(ui);
@@ -120,6 +136,17 @@ impl State {
         ui.set_inspection("".into());
         self.files.pending_slash = false;
         self.dismiss(ui);
+        if page == Page::Files && self.page == page {
+            ui.invoke_activate();
+            return;
+        }
+        if self.page != page {
+            self.tool_origin = (matches!(self.page, Page::Home | Page::Files)
+                && matches!(page, Page::Note | Page::Translation)
+                && !ui.get_query().is_empty())
+            .then(|| self.reading_position(ui));
+        }
+        self.choosing_result = false;
         let (a, b) = (ui.get_anchor(), ui.get_cursor());
         let same = page == self.page;
         if !same {
@@ -127,7 +154,8 @@ impl State {
         }
         self.browsing = true;
         self.page = page;
-        self.files.folders = false;
+        self.intent.apps_only = page == Page::Home && !ui.get_query().trim().is_empty();
+        self.files.clear_scope();
         if !same && page == Page::Translation {
             self.language.provider = self.prefs.tools.initial().unwrap_or_default();
         }
@@ -152,6 +180,35 @@ impl State {
             return;
         };
         let prefixes = &self.v2.prefixes;
+        // Pasted absolute macOS paths already contain their root separator.
+        // A typed, standalone slash still enters the explicit file mode.
+        if cfg!(target_os = "macos")
+            && self.enabled(Page::Files)
+            && matches!(
+                trimmed
+                    .strip_prefix('/')
+                    .and_then(|path| path.split('/').next()),
+                Some(
+                    "Users"
+                        | "Volumes"
+                        | "Applications"
+                        | "Library"
+                        | "System"
+                        | "private"
+                        | "usr"
+                        | "opt"
+                        | "tmp"
+                )
+            )
+        {
+            if self.page != Page::Files {
+                self.leave_mode(ui);
+            }
+            self.page = Page::Files;
+            self.browsing = true;
+            self.files.clear_scope();
+            return;
+        }
         let file = prefixes[0].clone();
         let repeated = prefixes[1] == file.repeat(2);
         let slash = |c: char| {
@@ -162,7 +219,9 @@ impl State {
         let folder = prefixes[1] == symbol;
         let page = if prefixes[2] == symbol {
             Page::Translation
-        } else if prefixes[3] == symbol {
+        } else if self.note_prefix() == symbol {
+            Page::Note
+        } else if self.chat_available && prefixes[3] == symbol {
             Page::Chat
         } else if slash(first) || folder {
             Page::Files
@@ -183,10 +242,11 @@ impl State {
             } else {
                 None
             };
-            self.files.folders =
+            let folders =
                 folder || second.is_some() || (repeated && consecutive && input == trimmed);
+            self.files.scope = folders.into();
             rest = second.unwrap_or(rest);
-            self.files.pending_slash = !self.files.folders && rest.is_empty();
+            self.files.pending_slash = !folders && rest.is_empty();
         }
         let removed = (input.len() - rest.len()) as i32;
         ui.set_query(rest.into());
@@ -199,6 +259,61 @@ impl State {
         if page == Page::Chat {
             self.resume_draft(ui);
         }
+    }
+    // Only an actual space key at the end confirms an instruction. Pasting
+    // content, committing preedit text or replacing a selection never does.
+    pub(super) fn suffix(&mut self, ui: &App) -> bool {
+        let input = ui.get_query();
+        if ui.get_anchor() != ui.get_cursor()
+            || ui.get_cursor() != input.len() as i32
+            || input.eq_ignore_ascii_case("c#")
+        {
+            return false;
+        }
+        let prefix = &self.v2.prefixes;
+        let action = [
+            (prefix[1].as_str(), Page::Files, true),
+            (prefix[0].as_str(), Page::Files, false),
+            (prefix[2].as_str(), Page::Translation, false),
+            (self.note_prefix(), Page::Note, false),
+            (prefix[3].as_str(), Page::Chat, false),
+        ]
+        .into_iter()
+        .find_map(|(symbol, page, folders)| {
+            if symbol.is_empty() {
+                return None;
+            }
+            let mut text = input.as_str();
+            if !symbol.chars().rev().all(|expected| {
+                let Some((pos, ch)) = text.char_indices().next_back() else {
+                    return false;
+                };
+                text = &text[..pos];
+                super::shortcuts::normalize(ch) == expected
+            }) {
+                return None;
+            }
+            Some((text, page, folders))
+        });
+        if let Some((text, page, folders)) = action {
+            let text = text.strip_suffix(' ').unwrap_or(text);
+            if !self.enabled(page) || text.trim().is_empty() {
+                return false;
+            }
+            self.replace_input(ui, text);
+            if page == Page::Files {
+                if self.page != page {
+                    self.leave_mode(ui);
+                }
+                self.change_file_scope(ui, if folders { "folders" } else { "mixed" });
+            } else if page == self.page {
+                self.render(ui, false);
+            } else {
+                self.switch(ui, page);
+            }
+            return true;
+        }
+        false
     }
     pub(super) fn language_key(
         &mut self,

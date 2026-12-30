@@ -17,6 +17,65 @@ pub struct Hit {
     pub is_dir: bool,
 }
 
+/// Search categories are computed from names only. Opening a hit still requires
+/// the platform's independent file-type and identity checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FileScope {
+    #[default]
+    All,
+    Folders,
+    Pdf,
+    Documents,
+    Images,
+    Text,
+    Archives,
+}
+
+impl FileScope {
+    pub const OPTIONS: [Self; 7] = [
+        Self::All,
+        Self::Folders,
+        Self::Pdf,
+        Self::Documents,
+        Self::Images,
+        Self::Text,
+        Self::Archives,
+    ];
+
+    pub fn classify(name: &str, directory: bool) -> Option<Self> {
+        if directory {
+            return Some(Self::Folders);
+        }
+        let (_, suffix) = name.rsplit_once('.')?;
+        let mut ext = [0u8; 8];
+        let ext = ext.get_mut(..suffix.len())?;
+        ext.copy_from_slice(suffix.as_bytes());
+        ext.make_ascii_lowercase();
+        Some(match &*ext {
+            b"pdf" => Self::Pdf,
+            b"doc" | b"docx" | b"docm" | b"xls" | b"xlsx" | b"xlsm" | b"ppt" | b"pptx"
+            | b"pptm" | b"odt" | b"ods" | b"odp" | b"rtf" | b"pages" | b"numbers" | b"key"
+            | b"wps" | b"et" | b"dps" | b"csv" | b"tsv" => Self::Documents,
+            b"png" | b"jpg" | b"jpeg" | b"gif" | b"webp" | b"bmp" | b"svg" | b"avif" | b"heic"
+            | b"heif" | b"tif" | b"tiff" | b"ico" | b"psd" => Self::Images,
+            b"txt" | b"md" | b"markdown" | b"log" | b"rst" => Self::Text,
+            b"zip" | b"rar" | b"7z" | b"gz" | b"tgz" | b"tar" | b"bz2" | b"xz" | b"zst"
+            | b"cab" | b"lz4" => Self::Archives,
+            _ => return None,
+        })
+    }
+}
+
+impl From<bool> for FileScope {
+    fn from(folders_only: bool) -> Self {
+        if folders_only {
+            Self::Folders
+        } else {
+            Self::All
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Matches {
     pub hits: Vec<Hit>,
@@ -25,17 +84,19 @@ pub struct Matches {
 }
 
 const DIRECTORY: usize = 52;
-const FOLDED: usize = 53;
-const PHONETIC: usize = 54;
+const FOLDED: usize = DIRECTORY + 1;
+const PHONETIC: usize = FOLDED + 1;
 const COMMON: [&str; 6] = ["pdf", "txt", "docx", "png", "exe", "dll"];
-const SUFFIX: usize = 55;
+const SUFFIX: usize = PHONETIC + 1;
+const CATEGORY: usize = SUFFIX + COMMON.len();
+const PLANES: usize = CATEGORY + FileScope::OPTIONS.len() - FileScope::Pdf as usize;
 const MAX_LEAF: usize = 1024;
 const MAX_PARENT: usize = 128 * 1024;
 
 // Each bit represents one of 64 consecutive rows. The 16 non-ASCII planes
 // only prune impossible matches. Colliding names still get a full comparison.
 struct Block {
-    planes: [u64; SUFFIX + COMMON.len()],
+    planes: [u64; PLANES],
     key_base: u32,
 }
 
@@ -64,9 +125,25 @@ fn bits(mut mask: u64) -> impl Iterator<Item = usize> {
     })
 }
 
+fn narrow(ch: char) -> char {
+    match ch {
+        '！'..='～' => char::from_u32(ch as u32 - 0xfee0).unwrap(),
+        '。' => '.',
+        _ => ch,
+    }
+}
+
 fn fold(text: &str, out: &mut String) {
     out.clear();
     if text.is_ascii() {
+        if !text
+            .bytes()
+            .any(|b| matches!(b, b' ' | b'\t'..=b'\r' | b'\\'))
+        {
+            out.push_str(text);
+            out.make_ascii_lowercase();
+            return;
+        }
         out.reserve(text.len());
         for b in text.bytes() {
             match b {
@@ -80,11 +157,7 @@ fn fold(text: &str, out: &mut String) {
     out.extend(
         text.chars()
             .filter(|c| !c.is_whitespace())
-            .map(|c| match c {
-                '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap(),
-                '。' => '.',
-                _ => c,
-            })
+            .map(narrow)
             .flat_map(char::to_lowercase)
             .map(|c| if c == '\\' { '/' } else { c }),
     );
@@ -98,15 +171,19 @@ struct Pair {
 
 impl Pair {
     fn fill(&mut self, text: &str) -> bool {
+        self.fill_mapped(text, |_, _, _| {})
+    }
+
+    fn fill_mapped(&mut self, text: &str, mut map: impl FnMut(usize, usize, usize)) -> bool {
         self.full.clear();
         self.initials.clear();
         let mut prev = ' ';
-        let mut chars = text.chars().peekable();
+        let mut chars = text.char_indices().peekable();
         let mut han = false;
-        while let Some(ch) = chars.next() {
+        while let Some((i, ch)) = chars.next() {
             if let Some(py) = ch.to_pinyin() {
                 han = true;
-                let syllable = reading(prev, ch, chars.peek().copied(), py.plain());
+                let syllable = reading(prev, ch, chars.peek().map(|&(_, c)| c), py.plain());
                 self.full.push_str(syllable);
                 if let Some(first) = syllable.chars().next() {
                     self.initials.push(first);
@@ -115,6 +192,7 @@ impl Pair {
                 self.full.push(ch);
                 self.initials.push(ch);
             }
+            map(i, self.full.len(), self.initials.len());
             prev = ch;
         }
         han
@@ -124,15 +202,63 @@ impl Pair {
     }
 }
 
+/// Map a literal, syllable or initial match back to UTF-8 byte offsets in the
+/// original display text. This runs for visible rows only, not for the index.
+pub fn match_span(text: &str, term: &str, pinyin: bool) -> Option<std::ops::Range<usize>> {
+    let mut word = String::new();
+    fold(term, &mut word);
+    if word.is_empty() {
+        return None;
+    }
+    if let Some(start) = text.to_ascii_lowercase().find(&word) {
+        return Some(start..start + word.len());
+    }
+    let mut normalized = String::new();
+    let mut original = Vec::new();
+    for (i, ch) in text.char_indices().filter(|(_, ch)| !ch.is_whitespace()) {
+        normalized.extend(
+            narrow(ch)
+                .to_lowercase()
+                .map(|c| if c == '\\' { '/' } else { c }),
+        );
+        original.resize(normalized.len(), i);
+    }
+    let span = |key: &str, offsets: &[usize]| {
+        let start = key.find(&word)?;
+        let first = offsets[start];
+        let last = offsets[start + word.len() - 1];
+        Some(first..last + text[last..].chars().next()?.len_utf8())
+    };
+    if let Some(found) = span(&normalized, &original) {
+        return Some(found);
+    }
+    if !pinyin || normalized.is_ascii() || !word.is_ascii() {
+        return None;
+    }
+    let mut keys = Pair::default();
+    let (mut full, mut initials) = (Vec::new(), Vec::new());
+    if !keys.fill_mapped(&normalized, |i, n, m| {
+        full.resize(n, original[i]);
+        initials.resize(m, original[i]);
+    }) {
+        return None;
+    }
+    span(&keys.initials, &initials).or_else(|| span(&keys.full, &full))
+}
+
 struct Key {
     at: u32,
     full: u16,
     initials: u16,
 }
 
+#[derive(PartialEq, Eq)]
 struct Group {
     parent: Box<str>,
+    // The normalized lookup path is prefixes[prefix] + folded. Prefixes
+    // always end at a slash, so a single search word cannot straddle them.
     folded: Box<str>,
+    prefix: u16,
     end: u32,
     cold: bool,
 }
@@ -229,9 +355,11 @@ fn stem(name: &str, is_dir: bool) -> &str {
 /// each approved root, then searched together without copying the name pool.
 #[derive(Default)]
 pub struct Index {
+    recent: std::sync::Mutex<std::collections::VecDeque<search::Recent>>,
     names: String,
     offsets: Vec<u32>,
     groups: Vec<Group>,
+    prefixes: Vec<Box<str>>,
     blocks: Vec<Block>,
     keys: Vec<Key>,
     readings: String,
@@ -241,6 +369,33 @@ pub struct Index {
 }
 
 impl Index {
+    fn parent_key(&mut self, parent: &str) -> (u16, Box<str>) {
+        let mut key = String::new();
+        fold(parent, &mut key);
+        // Nearby siblings usually share a long base. Bound both the lookup
+        // effort and table overhead on trees with few repeated prefixes.
+        if let Some(slash) = key.rfind('/').filter(|&i| i >= 12) {
+            let (base, tail) = key.split_at(slash + 1);
+            let next = self.prefixes.len();
+            let existing = self
+                .prefixes
+                .iter()
+                .enumerate()
+                .rev()
+                .take(8)
+                .find(|(_, s)| s.as_ref() == base)
+                .map(|(i, _)| i);
+            if let Some(i) = existing {
+                return (i as u16, tail.into());
+            }
+            if next < (self.groups.len() / 8 + 8).min(u16::MAX as usize) {
+                self.prefixes.push(base.into());
+                self.parent_bytes += base.len();
+                return (next as u16, tail.into());
+            }
+        }
+        (u16::MAX, key.into())
+    }
     pub fn len(&self) -> usize {
         self.offsets.len()
     }
@@ -252,6 +407,48 @@ impl Index {
     /// The existence, permissions and link state still need native validation.
     pub fn parents(&self) -> impl Iterator<Item = &Path> {
         self.groups.iter().map(|g| Path::new(&*g.parent))
+    }
+
+    /// Compare all source rows (including directory bits) before reusing a
+    /// segment during reconciliation. Remaining search columns are derived.
+    pub fn same_rows(&self, other: &Self) -> bool {
+        self.offsets == other.offsets
+            && self.names == other.names
+            && self.groups == other.groups
+            && self.prefixes == other.prefixes
+            && self
+                .blocks
+                .iter()
+                .zip(&other.blocks)
+                .all(|(a, b)| a.planes[DIRECTORY] == b.planes[DIRECTORY])
+    }
+
+    /// Keep untouched groups in their original order when replacing a subtree.
+    /// Callers only rebuild the small segments intersecting a change.
+    pub fn copy_groups(&self, mut keep: impl FnMut(&Path) -> bool) -> Self {
+        let mut copy = Self::default();
+        let mut start = 0;
+        for group in &self.groups {
+            let parent = Path::new(&*group.parent);
+            if keep(parent) {
+                for i in start..group.end as usize {
+                    copy.add(parent, self.name(i), self.is_dir(i));
+                }
+            }
+            start = group.end as usize;
+        }
+        copy
+    }
+
+    /// Complete immutable segments have no need for growth capacity.
+    pub fn compact(&mut self) {
+        self.names.shrink_to_fit();
+        self.offsets.shrink_to_fit();
+        self.groups.shrink_to_fit();
+        self.prefixes.shrink_to_fit();
+        self.blocks.shrink_to_fit();
+        self.keys.shrink_to_fit();
+        self.readings.shrink_to_fit();
     }
 
     fn name(&self, i: usize) -> &str {
@@ -280,6 +477,7 @@ impl Index {
             + self.offsets.capacity() * size_of::<u32>()
             + self.blocks.capacity() * size_of::<Block>()
             + self.groups.capacity() * size_of::<Group>()
+            + self.prefixes.capacity() * size_of::<Box<str>>()
             + self.parent_bytes
             + self.keys.capacity() * size_of::<Key>()
             + self.readings.capacity()
@@ -291,6 +489,7 @@ impl Index {
     /// Invalid paths are never indexed. Callers reporting source coverage can
     /// compare len() before and after adding an entry.
     pub fn add(&mut self, parent: &Path, name: &str, is_dir: bool) {
+        self.recent.get_mut().unwrap().clear();
         let Some(parent) = parent.to_str() else {
             return;
         };
@@ -304,6 +503,7 @@ impl Index {
         if new_group && !valid_parent(parent) {
             return;
         }
+        let group_key = new_group.then(|| self.parent_key(parent));
         let i = self.len();
         let cold = if new_group {
             cold(parent)
@@ -328,13 +528,12 @@ impl Index {
         {
             return;
         }
-        if new_group {
-            let mut folded = String::new();
-            fold(parent, &mut folded);
+        if let Some((prefix, folded)) = group_key {
             self.parent_bytes += parent.len() + folded.len();
             self.groups.push(Group {
                 parent: parent.into(),
-                folded: folded.into(),
+                folded,
+                prefix,
                 end: i as u32,
                 cold,
             });
@@ -344,7 +543,7 @@ impl Index {
         self.names.push_str(name);
         if i.is_multiple_of(64) {
             self.blocks.push(Block {
-                planes: [0; SUFFIX + COMMON.len()],
+                planes: [0; PLANES],
                 key_base: self.keys.len() as u32,
             });
         }
@@ -355,10 +554,15 @@ impl Index {
         }
         if is_dir {
             block.planes[DIRECTORY] |= bit;
-        } else if let Some((_, ext)) = normalized.rsplit_once('.')
-            && let Some(slot) = COMMON.iter().position(|&s| s == ext)
-        {
-            block.planes[SUFFIX + slot] |= bit;
+        } else {
+            if let Some((_, ext)) = normalized.rsplit_once('.')
+                && let Some(slot) = COMMON.iter().position(|&s| s == ext)
+            {
+                block.planes[SUFFIX + slot] |= bit;
+            }
+            if let Some(scope) = FileScope::classify(name, false) {
+                block.planes[CATEGORY + scope as usize - FileScope::Pdf as usize] |= bit;
+            }
         }
         let mut mask = signature(normalized);
         if phonetic {

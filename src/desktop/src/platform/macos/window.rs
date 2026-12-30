@@ -171,6 +171,9 @@ pub fn reduced_motion() -> bool {
 }
 
 pub fn choose_folder(_ui: &App) -> Result<Option<std::path::PathBuf>, String> {
+    choose_from(_ui.window())
+}
+pub fn choose_from(_host: &slint::Window) -> Result<Option<std::path::PathBuf>, String> {
     super::files::choose(0)
 }
 

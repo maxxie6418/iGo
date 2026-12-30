@@ -225,7 +225,7 @@ unsafe extern "system" fn dispatch(
     };
     match message {
         SHOW => return state.command("show") as isize,
-        QUIT_FOR_UPDATE => return state.command("quit") as isize,
+        QUIT_FOR_UPDATE => return state.command("quit-for-update") as isize,
         // The standalone Windows test batches VK_PACKET on the window thread.
         // Cross-thread PostMessage calls can race Winit's WM_CHAR lookahead.
         #[cfg(test)]
@@ -254,7 +254,10 @@ unsafe extern "system" fn dispatch(
                 state.command("show");
             }
             WM_RBUTTONUP => {
-                if let Some(name) = menu(hwnd) {
+                if let Some(name) = menu(
+                    hwnd,
+                    state.ui.upgrade().is_some_and(|ui| ui.get_auto_index()),
+                ) {
                     state.command(name);
                 }
             }
@@ -309,15 +312,17 @@ fn add_icon(hwnd: HWND) -> bool {
     }
 }
 
-fn menu(hwnd: HWND) -> Option<&'static str> {
+fn menu(hwnd: HWND, auto_index: bool) -> Option<&'static str> {
     unsafe {
         let popup = CreatePopupMenu();
         if popup.is_null() {
             return None;
         }
         let mut point = POINT::default();
-        let ready = AppendMenuW(popup, MF_STRING, 1, w!("显示")) != 0
+        let check = if auto_index { MF_CHECKED } else { MF_UNCHECKED };
+        let ready = AppendMenuW(popup, MF_STRING, 1, w!("打开 iGo")) != 0
             && AppendMenuW(popup, MF_STRING, 2, w!("设置")) != 0
+            && AppendMenuW(popup, MF_STRING | check, 4, w!("自动索引")) != 0
             && AppendMenuW(popup, MF_SEPARATOR, 0, null()) != 0
             && AppendMenuW(popup, MF_STRING, 3, w!("退出")) != 0
             && GetCursorPos(&mut point) != 0;
@@ -342,6 +347,7 @@ fn menu(hwnd: HWND) -> Option<&'static str> {
             1 => Some("show"),
             2 => Some("settings"),
             3 => Some("quit"),
+            4 => Some("toggle-auto-index"),
             _ => None,
         }
     }

@@ -1,6 +1,6 @@
 //! One worker exists only while the optional pane is expanded. Rapid selection
 //! changes supersede pending work. All Slint property writes stay on the UI thread.
-use super::{Page, State};
+use super::State;
 use crate::{
     App, Preview,
     files::Verified,
@@ -200,9 +200,7 @@ fn display(pane: &Preview, path: &std::path::Path, details: Details) {
     pane.set_kind(details.kind.into());
     pane.set_size(details.size.into());
     pane.set_modified(details.modified.into());
-    if pane.get_folder()
-        && let Some(parent) = path.parent()
-    {
+    if let Some(parent) = path.parent() {
         pane.set_location(parent.to_string_lossy().as_ref().into());
     }
     match details.content {
@@ -240,7 +238,7 @@ impl State {
 
     pub(super) fn toggle_preview(&mut self, ui: &App) {
         if self.close_preview(ui)
-            || self.page != Page::Files
+            || !ui.get_file_mode()
             || !ui.window().is_visible()
             || !ui.global::<Preview>().get_enabled()
             || ui.get_selected() < 0
@@ -249,6 +247,7 @@ impl State {
         }
         match Session::start(ui, self.files.roots.clone()) {
             Ok(session) => {
+                self.choosing_result = true;
                 self.files.preview = Some(session);
                 ui.global::<Preview>().set_expanded(true);
                 self.sync_preview(ui);
@@ -262,7 +261,14 @@ impl State {
             self.close_preview(ui);
             return;
         };
-        if !ui.global::<Preview>().get_enabled() {
+        let pane = ui.global::<Preview>();
+        let moved = self
+            .files
+            .preview
+            .as_ref()
+            .and_then(|session| session.shown.as_ref())
+            .is_some_and(|prev| prev.hit.path != item.hit.path);
+        if !pane.get_enabled() || moved {
             self.close_preview(ui);
         } else if let Some(session) = self.files.preview.as_mut() {
             session.target(ui, item);

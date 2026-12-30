@@ -42,6 +42,19 @@ impl Host {
     fn edit(&self) -> Control {
         Control::create(self.0).expect("system RichEdit")
     }
+
+    fn pane(&self) -> (Pane, Control) {
+        let edit = self.edit();
+        let hooks = Hooks::attach(Default::default(), self.0, edit).unwrap();
+        edit.send(re::EM_SETEVENTMASK, 0, re::ENM_CHANGE as isize);
+        let pane = Pane {
+            hooks,
+            theme_key: None,
+            added_clip: false,
+            paper_size: None,
+        };
+        (pane, edit)
+    }
 }
 impl Drop for Host {
     fn drop(&mut self) {
@@ -115,6 +128,144 @@ fn typed_markers_and_slash_commands_only_consume_explicit_triggers() {
         assert!(text().ends_with(suffix), "{}", text());
     }
     hooks.detach();
+}
+
+#[test]
+fn clocks_follow_wrapped_paragraphs_and_keep_rtf_and_selection() {
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        UI::Controls::{EM_GETRECT, EM_LINESCROLL},
+    };
+    let host = Host::new();
+    let (pane, edit) = host.pane();
+    let hooks = pane.hooks.clone();
+    let mut editor = Editor {
+        pane: Some(pane),
+        ..Default::default()
+    };
+    edit.layout([0., 0., 340., 240.], 1., false).unwrap();
+    let first = "第一段🍎需要在第一行之后继续换行显示";
+    edit.replace(&format!("{first}\r第二段\r第三段\r{}", "文字\r".repeat(20)));
+    edit.send(EM_LINESCROLL, 0, -100);
+    edit.select(0..2);
+    let bytes = edit.save().unwrap();
+    let right = || {
+        let mut r = RECT::default();
+        edit.send(EM_GETRECT, 0, (&raw mut r) as isize);
+        r.right
+    };
+    let original = right();
+    editor.set_clocks(vec![
+        (0, "first".into(), "05:00".into()),
+        (
+            first.encode_utf16().count() + 1,
+            "second".into(),
+            "已到时".into(),
+        ),
+    ]);
+    assert!(right() < original);
+    let hits = || {
+        (0..240)
+            .filter_map(|y| {
+                hooks
+                    .clock_at(edit, POINT { x: right() + 20, y })
+                    .map(|id| (y, id))
+            })
+            .collect::<Vec<_>>()
+    };
+    let marks = hits();
+    assert_eq!(marks.first().unwrap().1, "first");
+    assert_eq!(marks.last().unwrap().1, "second");
+    assert!(marks.last().unwrap().0 - marks.first().unwrap().0 > 40);
+    assert_eq!(edit.selection(), 0..2);
+    assert_eq!(bytes, edit.save().unwrap());
+    edit.send(EM_LINESCROLL, 0, 2);
+    assert!(hits().iter().all(|(_, id)| id != "first"));
+    editor.set_clocks(vec![]);
+    assert_eq!(original, right());
+    assert!(hits().is_empty());
+}
+
+#[test]
+fn pin_paints_wrapped_lines_without_formatting_or_changing_selection_or_undo() {
+    use windows_sys::Win32::{Graphics::Gdi::*, UI::Controls::EM_LINESCROLL};
+    const RED: u32 = 0x005b51eb;
+    fn stripes(edit: Control) -> Vec<i32> {
+        // Paint only the hidden control into a disposable bitmap. Count
+        // separated runs at the leading edge of the editor's text column.
+        unsafe {
+            let source = GetDC(edit.0);
+            let dc = CreateCompatibleDC(source);
+            let image = CreateCompatibleBitmap(source, 220, 240);
+            let old = SelectObject(dc, image);
+            PatBlt(dc, 0, 0, 220, 240, WHITENESS);
+            edit.send(WM_PRINTCLIENT, dc as usize, PRF_CLIENT as isize);
+            let marks = (0..240)
+                .filter(|&y| {
+                    GetPixel(dc, 17, y) == RED && (y == 0 || GetPixel(dc, 17, y - 1) != RED)
+                })
+                .collect();
+            SelectObject(dc, old);
+            DeleteObject(image);
+            DeleteDC(dc);
+            ReleaseDC(edit.0, source);
+            marks
+        }
+    }
+    let main = Host::new();
+    let paper = main.sibling();
+    let (pane, edit) = main.pane();
+    let hooks = pane.hooks.clone();
+    let mut editor = Editor {
+        pane: Some(pane),
+        ..Default::default()
+    };
+    hooks.pin_color.set(RED);
+    edit.layout([0., 0., 220., 240.], 1., false).unwrap();
+    edit.replace("首行\r采购合同🍎设计预览、第二次复核、发给采购部门\r三\r四\r五\r六\r七");
+    edit.select(3..7);
+    edit.command("underline").unwrap();
+    edit.send(EM_LINESCROLL, 0, -100);
+    let snapshot = edit.save().unwrap();
+    let selected = edit.selection();
+    editor.set_pin(Some(1));
+    let marks = stripes(edit);
+    assert!(marks.len() >= 2, "pinned visual lines: {marks:?}");
+    assert_eq!(edit.selection(), selected);
+    assert_eq!(edit.save().unwrap(), snapshot);
+    edit.select(0..0);
+    assert_eq!(stripes(edit), marks);
+    edit.send(WM_IME_STARTCOMPOSITION, 0, 0);
+    assert_eq!(stripes(edit), marks);
+    assert!(editor.is_composing());
+    edit.send(WM_IME_ENDCOMPOSITION, 0, 0);
+    assert!(!editor.is_composing());
+    hooks.move_to(paper.0).unwrap();
+    edit.layout([0., 0., 220., 240.], 1., false).unwrap();
+    assert_eq!(stripes(edit), marks);
+    let (other, mirror) = main.pane();
+    other.hooks.pin_color.set(RED);
+    edit.mirror(mirror, (0, 0xfff5bd)).unwrap();
+    mirror.layout([0., 0., 180., 240.], 1., false).unwrap();
+    editor.launcher = Some(other);
+    editor.set_pin(Some(1));
+    assert!(stripes(mirror).len() >= 2);
+    edit.layout([0., 0., 220., 160.], 1., false).unwrap();
+    edit.send(EM_LINESCROLL, 0, 1);
+    assert!(stripes(edit).first().is_some_and(|&v| v < marks[0]));
+    editor.set_pin(None);
+    assert!(stripes(edit).is_empty());
+    assert!(stripes(mirror).is_empty());
+    edit.select(3..7);
+    assert_ne!(edit.active() & 128, 0);
+    assert_ne!(edit.send(EM_UNDO, 0, 0), 0);
+    edit.select(3..7);
+    assert_eq!(edit.active() & 128, 0);
+    editor.close_launcher().unwrap();
+    hooks.move_to(main.0).unwrap();
+    edit.send(EM_LINESCROLL, 0, -100);
+    editor.set_pin(Some(0));
+    assert_eq!(stripes(edit).len(), 1);
 }
 
 #[test]
@@ -408,23 +559,10 @@ fn rich_edit_recovers_ime_after_host_disables_input_and_after_detach() {
 
 #[test]
 fn pending_note_edits_survive_the_next_composition_ending_or_losing_focus() {
-    fn pane(host: &Host) -> (Pane, Control) {
-        let edit = host.edit();
-        let hooks = Hooks::attach(Default::default(), host.0, edit).unwrap();
-        edit.send(re::EM_SETEVENTMASK, 0, re::ENM_CHANGE as isize);
-        let pane = Pane {
-            hooks,
-            theme_key: None,
-            added_clip: false,
-            paper_size: None,
-        };
-        (pane, edit)
-    }
-
     let main = Host::new();
     let desk = main.sibling();
-    let (launcher, left) = pane(&main);
-    let (paper, right) = pane(&desk);
+    let (launcher, left) = main.pane();
+    let (paper, right) = desk.pane();
     launcher.hooks.peer.replace(Rc::downgrade(&paper.hooks));
     paper.hooks.peer.replace(Rc::downgrade(&launcher.hooks));
     let editor = Editor {

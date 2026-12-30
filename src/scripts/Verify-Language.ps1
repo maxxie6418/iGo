@@ -1,7 +1,11 @@
 #requires -Version 7.0
 # Isolated profile and synthetic loopback data. All input directed to our child.
 [CmdletBinding()]
-param([string]$Exe = "$PSScriptRoot/../target/release/iGo.exe")
+param(
+    [string]$Exe = "$PSScriptRoot/../target/release/iGo.exe",
+    # Only for a build that already exposes chat. Does not change product availability.
+    [switch]$WithChat
+)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use Windows x64 PowerShell 7' }
@@ -32,6 +36,7 @@ $translationPrompt = "按技术文档的语气翻译。`n保留变量名。"
 $chatPrompt = "请简明地回答追问。`n必要时举例。"
 
 function Get-LanguagePanel([string]$Stage) {
+    $matchStage = if ($WithChat -and $Stage -in 'apps','note') { "$Stage-chat" } else { $Stage }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 25
@@ -46,7 +51,7 @@ function Get-LanguagePanel([string]$Stage) {
             continue
         } elseif ($Stage -eq 'local-empty' -and ![WindowProbe]::Matches($app,$p,'blank')) {
             continue
-        } elseif ([LanguageProbe]::Match($app,$p.Handle,$p.Dpi,$Stage)) {
+        } elseif ([LanguageProbe]::Match($app,$p.Handle,$p.Dpi,$matchStage)) {
             return $p
         }
     } while ($clock.ElapsedMilliseconds -lt 6000)
@@ -160,6 +165,9 @@ try {
     $files = @{enabled=$false;standard=@($false,$false,$false)}
     $json = @{version=1;data=@{tools=$tools;files=$files;icons=$false;hide_on_blur=$false}} | ConvertTo-Json -Depth 6 -Compress
     [IO.File]::WriteAllText($settings,$json)
+    # The pixel probe samples the solid top toolbar, not the wallpaper or footer.
+    [IO.File]::WriteAllText("$store/panel.json",'{"version":1,"data":{"status":false}}')
+    [IO.File]::WriteAllText("$store/interaction.json",'{"version":1,"data":{"frost":false}}')
     if ([WindowProbe]::Busy()) { throw 'An instance appeared before startup' }
     $options = [Diagnostics.ProcessStartInfo]::new($trial)
     $options.UseShellExecute = $false
@@ -178,7 +186,7 @@ try {
     Save-LanguagePanel '01-cloud-switch' 'cloud'
     # A temporary switch must not change "remember last" or submit text.
     Send-LanguageKey 'cloud' 9
-    Send-LanguageKey 'send' 9
+    if ($WithChat) { Send-LanguageKey 'send' 9 }
     Send-LanguageKey 'note' 9
     Send-LanguageKey 'apps' 9
     $p = Get-LanguagePanel 'missing'
@@ -204,69 +212,75 @@ try {
     Send-ModelFixture 'detail' (@('字母 V','【译文说明】','它是英语字母表的第二十二个字母。') -join [char]10)
     Save-LanguagePanel '05-detail-result' 'detail'
     Send-LanguageKey 'detail' 9
-    Save-LanguagePanel '06-draft' 'send'
-    Send-LanguageKey 'send' 13
-    $firstAnswer = '已收到第一个问题。（回环测试）'
-    Send-ModelFixture 'chat' $firstAnswer
-    Save-LanguagePanel '07-first' 'chat'
-    Send-LanguageKey 'chat' 0x56
-    Send-LanguageKey 'send' 13
-    Send-ModelFixture 'interrupted' '断流片段'
-    Save-LanguagePanel '07-interrupted' 'chat'
-    Send-LanguageKey 'chat' 0x56
-    Send-LanguageKey 'send' 0x56
-    Save-LanguagePanel '07-draft-before-retry' 'send'
-    $p = Get-LanguagePanel 'send'
-    [LanguageProbe]::Retry($app,$p.Handle,$p.Dpi,$p.Height,$false)
-    $secondAnswer = '已收到追问和上一轮内容。（回环测试）'
-    Send-ModelFixture 'follow' $secondAnswer
-    Save-LanguagePanel '08-follow' 'send'
-    Send-LanguageKey 'send' 13
-    $thirdAnswer = '已收到保留的草稿。（回环测试）'
-    Send-ModelFixture 'draft' $thirdAnswer
-    Save-LanguagePanel '09-draft-sent' 'chat'
-    Send-LanguageKey 'chat' 0x56
-    Send-LanguageKey 'send' 13
-    Send-ModelFixture 'stop' ''
-    [WindowProbe]::Key($app,(Get-LanguagePanel 'send'),0x1b)
-    $server.ExpectCancelled()
-    Save-LanguagePanel '10-stopped' 'chat'
-    Send-LanguageKey 'chat' 0x56
-    $recovered = '重试成功，草稿仍保留。'
-    foreach ($step in 'empty','recovered') {
+    if (!$WithChat) {
+        # A saved chat prompt must neither add a Tab stop nor start a request.
+        Send-LanguageKey 'note' 9
+        $p = Get-LanguagePanel 'apps'
+    } else {
+        Save-LanguagePanel '06-draft' 'send'
+        Send-LanguageKey 'send' 13
+        $firstAnswer = '已收到第一个问题。（回环测试）'
+        Send-ModelFixture 'chat' $firstAnswer
+        Save-LanguagePanel '07-first' 'chat'
+        Send-LanguageKey 'chat' 0x56
+        Send-LanguageKey 'send' 13
+        Send-ModelFixture 'interrupted' '断流片段'
+        Save-LanguagePanel '07-interrupted' 'chat'
+        Send-LanguageKey 'chat' 0x56
+        Send-LanguageKey 'send' 0x56
+        Save-LanguagePanel '07-draft-before-retry' 'send'
         $p = Get-LanguagePanel 'send'
-        [LanguageProbe]::Retry($app,$p.Handle,$p.Dpi,$p.Height,$true)
-        Send-ModelFixture $step $recovered
-        Save-LanguagePanel "11-$step" 'send'
+        [LanguageProbe]::Retry($app,$p.Handle,$p.Dpi,$p.Height,$false)
+        $secondAnswer = '已收到追问和上一轮内容。（回环测试）'
+        Send-ModelFixture 'follow' $secondAnswer
+        Save-LanguagePanel '08-follow' 'send'
+        Send-LanguageKey 'send' 13
+        $thirdAnswer = '已收到保留的草稿。（回环测试）'
+        Send-ModelFixture 'draft' $thirdAnswer
+        Save-LanguagePanel '09-draft-sent' 'chat'
+        Send-LanguageKey 'chat' 0x56
+        Send-LanguageKey 'send' 13
+        Send-ModelFixture 'stop' ''
+        [WindowProbe]::Key($app,(Get-LanguagePanel 'send'),0x1b)
+        $server.ExpectCancelled()
+        Save-LanguagePanel '10-stopped' 'chat'
+        Send-LanguageKey 'chat' 0x56
+        $recovered = '重试成功，草稿仍保留。'
+        foreach ($step in 'empty','recovered') {
+            $p = Get-LanguagePanel 'send'
+            [LanguageProbe]::Retry($app,$p.Handle,$p.Dpi,$p.Height,$true)
+            Send-ModelFixture $step $recovered
+            Save-LanguagePanel "11-$step" 'send'
+        }
+        # First follow a long stream, then scroll back to the first turn. Later
+        # chunks must grow the answer without pulling the viewport to the bottom.
+        Send-LanguageKey 'send' 13
+        Send-ModelFixture 'long' ''
+        $lines = (1..28 | ForEach-Object { "第 $_ 段文字。 Reading an earlier reply." }) -join [char]10
+        $frame = @{choices=@(@{delta=@{content=$lines}})} | ConvertTo-Json -Depth 6 -Compress
+        $server.StreamPart($frame,$true)
+        Save-LanguagePanel '12-stream-bottom' 'send'
+        $p = Get-LanguagePanel 'send'
+        $bottom = Get-ChatThumb '12-stream-bottom'
+        if (!$p.Expanded -or $bottom.Bottom -lt $p.Height-$p.Px(10)) { throw 'Chat did not follow the long answer' }
+        [LanguageProbe]::ReadEarlierReplies($app,$p.Handle,$p.Dpi)
+        Save-LanguagePanel '13-scroll-top' 'send'
+        $top = Get-ChatThumb '13-scroll-top'
+        if ($top.Top -gt $p.Px(100)) { throw 'Earlier replies are not reachable' }
+        $server.StreamPart($frame,$false)
+        Send-LanguageKey 'send' 0x56
+        Save-LanguagePanel '14-stream-grew' 'send'
+        $grown = Get-ChatThumb '14-stream-grew'
+        if ($grown.Top -ne $top.Top -or $grown.Height -ge $top.Height) { throw 'Stream growth disturbed the reading position' }
+        [WindowProbe]::Key($app,(Get-LanguagePanel 'send'),0x70)
+        $server.ExpectCancelled()
+        [WindowProbe]::Key($app,(Get-LanguagePanel 'settings'),0x1b)
+        Save-LanguagePanel '15-chat-restored' 'send'
+        $restored = Get-ChatThumb '15-chat-restored'
+        if ($restored.Top -ne $grown.Top) { throw 'Chat reading position lost on settings return' }
+        $p = Get-LanguagePanel 'send'
     }
-    # First follow a long stream, then scroll back to the first turn. Later
-    # chunks must grow the answer without pulling the viewport to the bottom.
-    Send-LanguageKey 'send' 13
-    Send-ModelFixture 'long' ''
-    $lines = (1..28 | ForEach-Object { "第 $_ 段文字。 Reading an earlier reply." }) -join [char]10
-    $frame = @{choices=@(@{delta=@{content=$lines}})} | ConvertTo-Json -Depth 6 -Compress
-    $server.StreamPart($frame,$true)
-    Save-LanguagePanel '12-stream-bottom' 'send'
-    $p = Get-LanguagePanel 'send'
-    $bottom = Get-ChatThumb '12-stream-bottom'
-    if (!$p.Expanded -or $bottom.Bottom -lt $p.Height-$p.Px(10)) { throw 'Chat did not follow the long answer' }
-    [LanguageProbe]::ReadEarlierReplies($app,$p.Handle,$p.Dpi)
-    Save-LanguagePanel '13-scroll-top' 'send'
-    $top = Get-ChatThumb '13-scroll-top'
-    if ($top.Top -gt $p.Px(100)) { throw 'Earlier replies are not reachable' }
-    $server.StreamPart($frame,$false)
-    Send-LanguageKey 'send' 0x56
-    Save-LanguagePanel '14-stream-grew' 'send'
-    $grown = Get-ChatThumb '14-stream-grew'
-    if ($grown.Top -ne $top.Top -or $grown.Height -ge $top.Height) { throw 'Stream growth disturbed the reading position' }
-    [WindowProbe]::Key($app,(Get-LanguagePanel 'send'),0x70)
-    $server.ExpectCancelled()
-    [WindowProbe]::Key($app,(Get-LanguagePanel 'settings'),0x1b)
-    Save-LanguagePanel '15-chat-restored' 'send'
-    $restored = Get-ChatThumb '15-chat-restored'
-    if ($restored.Top -ne $grown.Top) { throw 'Chat reading position lost on settings return' }
     if ([IO.File]::Exists((Join-Path $store 'cache/files.bin'))) { throw 'Disabled file index was created' }
-    $p = Get-LanguagePanel 'send'
     $exitTimer = [Diagnostics.Stopwatch]::StartNew()
     [WindowProbe]::Close($app,$p)
     if (!$app.WaitForExit(5000)) { throw 'Normal shutdown did not complete' }
@@ -280,7 +294,8 @@ try {
     if ($persisted.translation_prompt -cne $translationPrompt -or $persisted.chat_prompt -cne $chatPrompt) {
         throw 'Custom prompts were lost or mixed while updating preferences'
     }
-    Write-Host "Verified missing-pack switch, cloud translation, independent AI translation and chat prompts, settings cancellation, retry with and without output, long stream reading, draft, stop and shutdown ($($exitTimer.ElapsedMilliseconds) ms)."
+    $coverage = if ($WithChat) { 'chat prompts, retry, long stream, draft and stop' } else { 'chat excluded from mode cycling, saved chat prompt preserved' }
+    Write-Host "Verified missing-pack switch, cloud translation, AI translation, settings cancellation, $coverage and shutdown ($($exitTimer.ElapsedMilliseconds) ms)."
 } finally {
     $server.Dispose()
     if ($app) {

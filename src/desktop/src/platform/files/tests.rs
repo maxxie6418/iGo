@@ -59,7 +59,7 @@ fn isolated_directory_watch_scan_and_permissions() {
     fs::create_dir_all(&folder).unwrap();
     let roots = [normalize(&root).unwrap(), inside.clone(), root.clone()];
     let mut watch = Watcher::new(&roots).unwrap();
-    assert_eq!(watch.0.len(), 1);
+    assert_eq!(watch.root_count(), 1);
     assert!(!watch.changed());
     let path = inside.join("目录外.txt");
     fs::write(&path, b"").unwrap();
@@ -145,6 +145,109 @@ fn isolated_directory_watch_scan_and_permissions() {
 }
 
 #[test]
+fn fixed_drive_enumeration_skips_nonlocal_drives_and_retains_partial_results() {
+    use windows_sys::Win32::System::WindowsProgramming::{DRIVE_REMOTE, DRIVE_REMOVABLE};
+    let kind = |letter| match letter {
+        b'C' | b'F' | b'Z' => DRIVE_FIXED,
+        b'D' => DRIVE_REMOTE,
+        b'E' => DRIVE_REMOVABLE,
+        _ => panic!("unexpected letter {letter}"),
+    };
+    let resolve = |p: &Path| match p.to_str().unwrap() {
+        r"C:\" | r"Z:\" => Ok(p.to_owned()),
+        r"F:\" => Err("unavailable".into()),
+        _ => panic!("unexpected root {p:?}"),
+    };
+    let roots = vec![PathBuf::from(r"C:\"), PathBuf::from(r"Z:\")];
+    let mask = (1 << 2) | (1 << 3) | (1 << 4) | (1 << 25);
+    assert_eq!(fixed_roots(mask, kind, resolve), (roots.clone(), false));
+    assert_eq!(fixed_roots(mask | (1 << 5), kind, resolve), (roots, true));
+    assert_eq!(fixed_roots(0, kind, resolve), (vec![], true));
+}
+
+#[test]
+fn recursive_and_shallow_scans_respect_exclusions_and_directory_boundaries() {
+    let test = Fixture::new();
+    let root = normalize(&test.0).unwrap();
+    let hidden = root.join("Équipe");
+    let sibling = root.join("Équipe2");
+    let inner = sibling.join("inner");
+    fs::create_dir_all(hidden.join("nested")).unwrap();
+    fs::write(hidden.join("nested").join("secret.txt"), []).unwrap();
+    fs::create_dir_all(&inner).unwrap();
+    fs::write(inner.join("nested.txt"), []).unwrap();
+    fs::write(root.join("visible.txt"), []).unwrap();
+    let excluded = [root.join("éQUIPE")];
+    assert!(is_excluded(&hidden.join("nested"), &excluded));
+    assert!(!is_excluded(&sibling, &excluded));
+
+    let collect = |roots: &[PathBuf], recursive| {
+        let mut names = Vec::new();
+        assert_eq!(
+            scan_filtered(
+                roots,
+                &excluded,
+                recursive,
+                |_, n, _| names.push(n.to_owned()),
+                || false
+            ),
+            Ok(0)
+        );
+        names.sort();
+        names
+    };
+    let roots = std::slice::from_ref(&root);
+    assert_eq!(
+        collect(roots, true),
+        ["inner", "nested.txt", "visible.txt", "Équipe2"]
+    );
+    assert_eq!(collect(roots, false), ["visible.txt", "Équipe2"]);
+    assert_eq!(
+        collect(&[root, sibling], false),
+        ["inner", "visible.txt", "Équipe2"]
+    );
+    assert!(collect(&[hidden.join("nested")], true).is_empty());
+}
+
+#[test]
+fn watcher_reports_complete_move_paths_and_allows_root_replacement() {
+    let test = Fixture::new();
+    let root = normalize(&test.0).unwrap().join("watched");
+    let source = root.join("源");
+    let target = root.join("新 位置");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir(&target).unwrap();
+    let old = source.join("old.txt");
+    fs::write(&old, []).unwrap();
+    let mut watch = Watcher::new(std::slice::from_ref(&root)).unwrap();
+    let new = target.join("新名字.txt");
+    fs::rename(&old, &new).unwrap();
+    let moved = root.join("移动后");
+    fs::rename(&source, &moved).unwrap();
+    let mut paths = std::collections::BTreeSet::new();
+    let expected = std::collections::BTreeSet::from([old, new, source, moved]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !expected.is_subset(&paths) {
+        if let Some(batch) = watch.take_changes() {
+            assert!(!batch.is_empty());
+            paths.extend(batch);
+        }
+        assert!(Instant::now() < deadline, "缺少移动通知 {paths:?}");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(watch.current());
+    fs::rename(&root, test.0.join("moved")).unwrap();
+    fs::create_dir(&root).unwrap();
+    assert!(!watch.current());
+    drop(watch);
+    // A read pending with no notifications must be cancellable as well.
+    for _ in 0..8 {
+        drop(Watcher::new(std::slice::from_ref(&root)).unwrap());
+    }
+    fs::remove_dir(root).unwrap();
+}
+
+#[test]
 fn path_copy_uses_live_spelling_and_rejects_replacements_and_removed_roots() {
     let f = Fixture::new();
     let roots = [normalize(&f.0).unwrap()];
@@ -200,14 +303,7 @@ fn local_link_is_never_traversed() {
     if let Err(e) = symlink_dir(&outside.0, &link) {
         assert_eq!(e.raw_os_error(), Some(1314), "无法准备测试重解析点");
         // 普通账户未授予符号链接权限时，在两棵隔离测试树之间创建目录联接。
-        // 参数仅以环境变量传递，不拼接路径或执行用户文件。
-        use std::{os::windows::process::CommandExt, process::Command};
-        let output=Command::new("pwsh").creation_flags(0x0800_0000)
-            .args(["-NoProfile","-NonInteractive","-Command",
-            "$ErrorActionPreference='Stop';New-Item -ItemType Junction -Path $env:IGO_TEST_JUNCTION -Target $env:IGO_TEST_TARGET | Out-Null"])
-            .env("IGO_TEST_JUNCTION",&link).env("IGO_TEST_TARGET",&outside.0)
-            .output().unwrap();
-        assert!(output.status.success(), "目录联接创建失败");
+        junction::create(&outside.0, &link).expect("目录联接创建失败");
         eprintln!("reparse_test=junction");
     }
     assert!(normalize(&link).is_err());

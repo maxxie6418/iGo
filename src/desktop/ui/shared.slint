@@ -3,16 +3,16 @@ export global Palette {
     out property <color> logo-ink: dark ? #fbfaf5 : #212323;
     out property <color> logo-dot: #ff552b;
     in-out property <bool> frost: false;
-    out property <color> frost-fill: dark ? #18202dc2 : #f8fcffad;
+    out property <color> frost-fill: dark ? #1d2123d6 : #f9fcffc7;
     out property <color> frost-line: dark ? #ffffff33 : #ffffffaa;
-    out property <color> frost-prompt: dark ? #bdc9dc : #526476;
+    out property <color> frost-prompt: dark ? #aab2b8 : #607082;
     out property <color> frost-pin: dark ? #192234ba : #f6fbffab;
     out property <color> frost-contact: dark ? #00000055 : #0c243220;
     out property <color> frost-depth: dark ? #00000066 : #0a294240;
     out property <color> frost-pin-shadow: #0a23382b;
     out property <color> frost-tab-shadow: #132f5008;
     // Nested menus need an opaque-enough surface over readable launcher content.
-    out property <color> overlay: !frost ? panel : dark ? #1c2635 : #dce6ee;
+    out property <color> overlay: !frost ? panel : dark ? #292e32 : #f5f8fa;
     out property <color> dialog-control: dark ? #1b1e24 : #f8f9fa;
     out property <color> dialog-button: dark ? #2d313a : #f1f3f5;
     out property <color> pin-red: dark ? #ff737a : #eb515b;
@@ -29,30 +29,35 @@ export global Palette {
     out property <color> paper-strip: frost ? (dark ? #555041 : #e8db9c) : dark ? #504732 : #ffed9e;
     out property <color> paper-muted: dark ? #c6b991 : #796738;
     out property <color> paper-fold: dark ? #76613b : #f1d879;
-    out property <color> panel: dark ? #20232a : #edf1f5;
+    out property <color> panel: dark ? #24292d : #f4f6f8;
     out property <color> writing: dark ? #1e2128 : #f1f4f7;
     out property <color> writing-glass: dark ? #232a35 : #e6edf2;
-    out property <color> surface: frost ? (dark ? #0d182635 : #edf5fb63) : dark ? #1b1e24 : #f8f9fa;
-    out property <color> hover: frost ? (dark ? #ffffff13 : #6583a31c) : dark ? #2d313a : #f1f3f5;
-    out property <color> edge: frost ? (dark ? #ffffff24 : #40628926) : dark ? #333843 : #e9ecef;
+    out property <color> surface: frost ? (dark ? #10161940 : #edf5fb63) : dark ? #1a1e22 : #ffffff;
+    out property <color> wash: dark ? #ffffff10 : #2948670d;
+    out property <color> selection: dark ? #ffffff1e : #31466212;
+    out property <color> selection-edge: dark ? #ffffff23 : #213c561f;
+    out property <color> hover: frost ? wash : dark ? #343a3f : #e8edf2;
+    out property <color> edge: dark ? #ffffff18 : #2543601c;
     out property <color> outline: frost ? (dark ? #ffffff33 : #70849b48) : dark ? #404651 : #dee2e6;
-    out property <color> ink: dark ? #f1f4fa : #212529;
-    out property <color> text: dark ? #e2e6ef : #343a40;
-    out property <color> muted: frost ? (dark ? #bccce0 : #50647b) : dark ? #acb6c8 : #687380;
-    out property <color> subtle: dark ? #949fb1 : #89939e;
-    out property <color> accent: dark ? #74c0fc : #1971c2;
+    out property <color> ink: dark ? #f8f9fa : #182531;
+    out property <color> text: dark ? #e3e7ea : #343f4a;
+    out property <color> muted: dark ? #c5cbcf : #435366;
+    out property <color> faint: dark ? #a3acb4 : #586879;
+    out property <color> subtle: dark ? #98a3ac : #687a8b;
+    out property <color> accent: dark ? #79baff : #086bc4;
     out property <color> noun: dark ? #89c8ff : #276ca9;
     out property <color> verb: dark ? #77dac1 : #087961;
     out property <color> adjective: dark ? #c7acff : #7850b4;
     out property <color> adverb: dark ? #ffbf79 : #9f5e1a;
-    out property <color> file-pdf: dark ? #ff9190 : #e95955;
-    out property <color> file-sheet: dark ? #5ed7a4 : #159763;
-    out property <color> file-doc: dark ? #83b9ff : #337cd8;
-    out property <color> file-slide: dark ? #ffae7d : #da682f;
-    out property <color> file-text: dark ? #abbfd8 : #6683a4;
-    out property <color> file-image: dark ? #76b9ed : #418fce;
-    out property <color> file-folder: #ffcb4d;
-    out property <color> solid: #228be6;
+    out property <color> file-pdf: dark ? #ff909b : #ce4154;
+    out property <color> file-sheet: dark ? #70dbb6 : #15805d;
+    out property <color> file-doc: dark ? #9eaefc : #405ad3;
+    out property <color> file-slide: dark ? #ffae78 : #c15a18;
+    out property <color> file-text: dark ? #c2aaff : #7550be;
+    out property <color> file-image: dark ? #61d9de : #087d8c;
+    out property <color> file-folder: dark ? #85bfff : #216fbd;
+    out property <color> file-archive: dark ? #f1cb82 : #96671a;
+    out property <color> solid: #2182e4;
     out property <color> light: dark ? #193d5f : #e7f5ff;
     out property <color> highlight: dark ? #253849 : #f1f8ff;
     out property <color> ring: dark ? #339af0 : #74c0fc;
@@ -69,15 +74,16 @@ export global Palette {
     out property <color> toast-shadow: #00000022;
     out property <color> tooltip: #1d293bf4;
     out property <color> key-overlay: #ffffff20;
-    out property <color> key: dark ? #2b3039 : #f8f9fa;
-    out property <color> key-edge: dark ? #404651 : #dce1e6;
+    out property <color> key: dark ? #ffffff10 : #ffffff66;
+    out property <color> key-edge: selection-edge;
+    in-out property <bool> reduced;
 }
 
 // Shared launcher geometry, in logical pixels.
 export global Metrics {
     out property <length> panel-width: 640px;
     // Native hit regions and Slint borders use the same logical radii.
-    out property <length> radius: 15px;
+    out property <length> radius: 20px;
     out property <length> sheet-radius: 14px;
     out property <length> pin-tab-radius: 10px;
     out property <length> pin-float-radius: 11px;
@@ -177,6 +183,7 @@ export component IconButton inherits Rectangle {
     in property <string> label;
     in property <length> glyph: 16px;
     in property <bool> segment;
+    in property <bool> flat-mode;
     in property <bool> active;
     in property <bool> outlined;
     in property <bool> primary;
@@ -199,10 +206,10 @@ export component IconButton inherits Rectangle {
         opacity: root.disabled && root.primary ? 0.45 : 1;
         background: root.disabled && !root.primary ? Palette.hover :
             root.primary ? (hit.pressed ? Palette.primary-down : hit.has-hover ? Palette.primary-hover : Palette.solid) :
-            hit.pressed ? Palette.pressed : root.active ? Palette.active : hit.has-hover ? Palette.hover : transparent;
-        drop-shadow-blur: root.active ? 3px : 0px;
+            hit.pressed ? Palette.pressed : root.active ? (root.flat-mode ? Palette.selection-edge : Palette.active) : hit.has-hover ? Palette.hover : transparent;
+        drop-shadow-blur: root.active && !root.flat-mode ? 3px : 0px;
         drop-shadow-offset-y: 1px;
-        drop-shadow-color: root.active ? Palette.shadow : transparent;
+        drop-shadow-color: root.active && !root.flat-mode ? Palette.shadow : transparent;
         Image {
             width: root.glyph; height: root.glyph; source: root.art;
             colorize: root.primary ? Palette.on-primary : root.disabled ? Palette.subtle :

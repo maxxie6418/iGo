@@ -26,7 +26,8 @@ $cache = Join-Path $store 'cache/applications.json'
 $preferences = Join-Path $store 'settings.json'
 $resources = Join-Path $run 'resources.csv'
 New-Item -Path $run -ItemType Directory | Out-Null
-[void][IO.Directory]::CreateDirectory($profiles)
+[void][IO.Directory]::CreateDirectory($store)
+[IO.File]::WriteAllText("$store/interaction.json",'{"version":1,"data":{"frost":false}}')
 Write-Host "Local verification directory: $run"
 
 $children = [Collections.Generic.List[Diagnostics.Process]]::new()
@@ -158,22 +159,14 @@ function Save-TestSample([Diagnostics.Process]$App, [string]$Stage, [string]$Sta
             } finally { $graphics.Dispose() }
             $bitmap.Save((Join-Path $run "$Stage.png"), [Drawing.Imaging.ImageFormat]::Png)
             $background = $bitmap.GetPixel($frame.Px(348), $frame.Px(14)).ToArgb() -band 0xffffff
-            $expected = if ($Dark) { 0x20232a } else { 0xffffff }
+            $expected = if ($Dark) { 0x24292d } else { 0xf4f6f8 }
+            if ($PinyinState) {
+                if (![WindowProbe]::Matches($App,$frame,"pinyin-$PinyinState")) { throw 'Unexpected pinyin toggle state' }
+                return $frame
+            }
             if ($background -ne $expected) { throw "Unexpected theme pixels at $Stage" }
             if ($FavoriteCount) { Test-FavoriteTiles $bitmap $frame $FavoriteCount }
             elseif ($State -eq 'home' -and !$frame.Single) { throw "Expected a single search bar at $Stage" }
-            if ($PinyinState) {
-                $tab = $bitmap.GetPixel($frame.Px(109), $frame.Px(161)).ToArgb() -band 0xffffff
-                if ($tab -ne 0xe7f5ff) { throw 'Application search tab was not selected' }
-                $enabled = $false
-                for ($x = $frame.Px(540); $x -lt $frame.Px(610); $x++) {
-                    if (($bitmap.GetPixel($x,$frame.Px(121)).ToArgb() -band 0xffffff) -eq 0x228be6) {
-                        $enabled = $true
-                        break
-                    }
-                }
-                if ($enabled -ne ($PinyinState -eq 'on')) { throw 'Unexpected pinyin toggle state' }
-            }
             # The clear glyph exists only when the editor contains a query.
             $center = [WindowProbe]::ClearCenter($frame,{param($x,$y) $bitmap.GetPixel($x,$y).ToArgb() -band 0xffffff})
             $ink = 0
@@ -184,8 +177,7 @@ function Save-TestSample([Diagnostics.Process]$App, [string]$Stage, [string]$Sta
             }
             if (($ink -gt 3) -ne ($State -eq 'direct')) { throw "Unexpected editor state at $Stage" }
             if ($State -eq 'direct' -and (Read-TestDocument $cache).data.Where({$_.name -like '*v*'},'First').Count) {
-                $selected = $bitmap.GetPixel($frame.Px(15), $frame.Px(89)).ToArgb() -band 0xffffff
-                if ($selected -ne 0x193d5f) { throw 'First result is not selected' }
+                if (![WindowProbe]::SelectedResult($App,$frame)) { throw 'First result is not selected' }
             }
         } finally { $bitmap.Dispose() }
     }
@@ -229,6 +221,7 @@ function Invoke-ExtendedChecks([string]$Output, [string]$InstalledId) {
             $cache = Join-Path $store 'cache/applications.json'
             $preferences = Join-Path $store 'settings.json'
             [void][IO.Directory]::CreateDirectory($store)
+            [IO.File]::WriteAllText("$store/interaction.json",'{"version":1,"data":{"frost":false}}')
             $ids = @($missing)
             if ($case -eq 'with-installed') { $ids = @($InstalledId, $missing) }
             $seed = @{ version = 1; data = @{
@@ -250,10 +243,14 @@ function Invoke-ExtendedChecks([string]$Output, [string]$InstalledId) {
             $panel = Save-TestSample $app "$case-01-home" browse $false -FavoriteCount $ids.Count
             [WindowProbe]::Key($app, $panel, 0x70)
             $panel = Save-TestSample $app "$case-02-general" settings $false
-            [WindowProbe]::Key($app, $panel, 0x27)
-            $panel = Save-TestSample $app "$case-03-search" settings $false -PinyinState on
+            foreach ($i in 1..3) { [WindowProbe]::Key($app, $panel, 0x27) }
+            $panel = Wait-TestPanel $app 'mode-settings'
             [WindowProbe]::ToggleFirstSetting($app, $panel, $true)
-            [void](Save-TestSample $app "$case-04-disabled" settings $false -PinyinState off)
+            $panel = Save-TestSample $app "$case-03-search" pinyin-on $false -PinyinState on
+            [WindowProbe]::DisablePinyin($app,$panel,$false)
+            $panel = Save-TestSample $app "$case-04-disabled" pinyin-off $false -PinyinState off
+            [WindowProbe]::DisablePinyin($app,$panel,$true)
+            [void](Wait-TestPanel $app 'mode-settings')
             Stop-TestInstance $app
             $app = Start-TestInstance
             [void](Wait-TestPanel $app 'home')
@@ -262,8 +259,11 @@ function Invoke-ExtendedChecks([string]$Output, [string]$InstalledId) {
             $panel = Save-TestSample $app "$case-05-restart" browse $false -FavoriteCount $ids.Count
             [WindowProbe]::Key($app, $panel, 0x70)
             $panel = Wait-TestPanel $app 'settings'
-            [WindowProbe]::Key($app, $panel, 0x27)
-            [void](Save-TestSample $app "$case-06-reloaded" settings $false -PinyinState off)
+            foreach ($i in 1..3) { [WindowProbe]::Key($app, $panel, 0x27) }
+            [WindowProbe]::ToggleFirstSetting($app, (Wait-TestPanel $app 'mode-settings'), $true)
+            [void](Save-TestSample $app "$case-06-reloaded" pinyin-off $false -PinyinState off)
+            [WindowProbe]::Key($app,$panel,0x1b)
+            [void](Wait-TestPanel $app 'mode-settings')
             Stop-TestInstance $app
             $saved = (Read-TestDocument $preferences).data
             if ($saved.search.pinyin -isnot [bool] -or $saved.search.pinyin -or
@@ -298,6 +298,8 @@ try {
     $anchor = Save-TestSample $first '01-home' home $false
     [WindowProbe]::Key($first, $anchor, 0x70)
     $panel = Save-TestSample $first '02-settings' settings $false
+    [WindowProbe]::Key($first, $panel, 0x27)
+    $panel = Wait-TestPanel $first 'appearance'
     [WindowProbe]::ToggleFirstSetting($first, $panel, $false)
     Test-Preferences
     $panel = Save-TestSample $first '03-dark' settings $true

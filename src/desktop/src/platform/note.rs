@@ -10,7 +10,12 @@ use crate::{App, Palette, platform::note_common};
 use events::Hooks;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::ComponentHandle;
-use std::{cell::RefCell, ptr::null_mut, rc::Rc, sync::OnceLock};
+use std::{
+    cell::{Cell, RefCell},
+    ptr::null_mut,
+    rc::Rc,
+    sync::OnceLock,
+};
 use windows::Win32::UI::Controls::RichEdit as re;
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
@@ -227,6 +232,8 @@ impl Pane {
         }
         let bgr = |c: slint::Color| u32::from_le_bytes([c.red(), c.green(), c.blue(), 0]);
         let palette = ui.global::<Palette>();
+        self.hooks.dark.set(dark);
+        self.hooks.pin_color.set(bgr(palette.get_pin_red()));
         self.hooks.hint_color.set(bgr(if paper {
             palette.get_paper_muted()
         } else {
@@ -280,12 +287,30 @@ impl Drop for Pane {
 pub struct Editor {
     pane: Option<Pane>,
     launcher: Option<Pane>,
+    pin: Cell<Option<usize>>,
+    clocks: Rc<[(usize, String, String)]>,
     // Winit can replace the host HWND when showing a hidden panel. Restore
     // from the last successful snapshot, never from an in-flight disk write.
     saved: RefCell<Option<Vec<u8>>>,
 }
 
 impl Editor {
+    pub fn set_clocks(&mut self, values: Vec<(usize, String, String)>) {
+        if self.clocks.as_ref() == values {
+            return;
+        }
+        self.clocks = values.into();
+        for pane in self.pane.iter().chain(self.launcher.iter()) {
+            pane.hooks.set_clocks(self.clocks.clone());
+        }
+    }
+    pub fn set_pin(&self, index: Option<usize>) {
+        self.pin.set(index);
+        for pane in self.pane.iter().chain(self.launcher.iter()) {
+            pane.hooks.set_pin(index);
+        }
+    }
+
     pub fn is_composing(&self) -> bool {
         self.pane
             .iter()
@@ -338,6 +363,7 @@ impl Editor {
             self.close_launcher()?;
             let bytes = self.snapshot()?;
             let replica = Pane::create(parent, ui, &bytes)?;
+            replica.hooks.set_pin(self.pin.get());
             let desk = &self.pane.as_ref().ok_or("便签尚未打开")?.hooks;
             replica.hooks.peer.replace(Rc::downgrade(desk));
             desk.peer.replace(Rc::downgrade(&replica.hooks));
@@ -347,6 +373,7 @@ impl Editor {
         let edit = pane.hooks.edit().ok_or("窗口未就绪")?;
         pane.theme(ui, edit, ui.global::<Palette>().get_dark(), false);
         edit.layout(bounds, window.scale_factor(), false)?;
+        pane.hooks.set_clocks(self.clocks.clone());
         if focus {
             unsafe {
                 SetFocus(edit.0);
@@ -403,7 +430,9 @@ impl Editor {
             let initial = initial
                 .or(self.saved.get_mut().as_deref())
                 .ok_or("便签正文未载入")?;
-            self.pane = Some(Pane::create(parent, ui, initial)?);
+            let pane = Pane::create(parent, ui, initial)?;
+            pane.hooks.set_pin(self.pin.get());
+            self.pane = Some(pane);
         }
         let pane = self.pane.as_mut().ok_or("便签尚未打开")?;
         let edit = pane.hooks.edit().ok_or("便签尚未打开")?;
@@ -418,6 +447,7 @@ impl Editor {
         pane.paper_size = paper_size;
         pane.theme(ui, edit, dark, ui.get_detached());
         edit.layout(bounds, host.scale_factor(), ui.get_detached())?;
+        pane.hooks.set_clocks(self.clocks.clone());
         unsafe {
             if focus && GetFocus() != edit.0 {
                 SetFocus(edit.0);

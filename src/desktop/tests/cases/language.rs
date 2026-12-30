@@ -108,7 +108,13 @@ pub(super) fn verify(ui: &App, ctl: &presentation::Controller) {
     ctl.fixture_stream_update(ui, stale, None);
     assert_eq!(t.get_status(), "running");
     ctl.fixture_stream_update(ui, active, Some("你好！\n你好吗？\n【译"));
+    assert_eq!(t.get_result(), "你好！\n你好吗？");
+    assert!(t.get_detail().is_empty());
+    t.invoke_request("reverse".into(), "".into());
+    assert_eq!(ui.get_query(), "Hello!\nHow are you?");
     ctl.fixture_stream_update(ui, active, Some("文说明】\n日常问候。"));
+    assert_eq!(t.get_detail(), "日常问候。");
+    assert_eq!(t.get_status(), "running");
     ctl.fixture_stream_update(ui, active, None);
     reopen(1);
     assert_eq!(t.get_status(), "ready");

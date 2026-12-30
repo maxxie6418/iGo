@@ -2,6 +2,7 @@
 /.tmp/
 /src/target/
 /releases/
+__pycache__/
 *.log
 *.tmp
 

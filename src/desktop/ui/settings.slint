@@ -1,17 +1,17 @@
 import { DialogFooter, DialogSurface, SwitchMark } from "v2.slint";
 import { Metrics, Palette, PanelScroll as ScrollView } from "shared.slint";
-import { PathTip } from "entries.slint";
 
 export struct OptionRow {
     id: string, label: string, value: string, toggle: bool, checked: bool, path: string, detail: bool, radio: bool
 }
 component SettingPair inherits Rectangle {
     in property <bool> appearance;
+    in property <bool> files;
     in property <bool> right;
     callback change();
     width: appearance ? 148px : 152px; height: 34px;
     background: Palette.hover; border-radius: 9px;
-    for label[i] in (root.appearance ? ["浅色", "深色"] : ["贴边页签", "磨砂玻璃"]) : Rectangle {
+    for label[i] in (root.files ? ["单排", "双排"] : root.appearance ? ["浅色", "深色"] : ["贴边页签", "磨砂玻璃"]) : Rectangle {
         private property <bool> chosen: root.right == (i == 1);
         width: (root.width - 8px) / 2; height: 28px; x: 3px + i * (self.width + 2px);
         border-radius: 6px; background: chosen ? Palette.active : hit.has-hover ? Palette.hover : transparent;
@@ -21,7 +21,16 @@ component SettingPair inherits Rectangle {
             x: 11px; width: 16px; height: 16px; colorize: parent.chosen ? Palette.accent : Palette.text;
             source: i == 0 ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
         }
-        Text { x: root.appearance ? 20px : 0px; width: parent.width - self.x; horizontal-alignment: center;
+        if root.files : Rectangle {
+            x: 11px; width: 15px; height: 15px;
+            for line in 3 : Rectangle {
+                y: 2px + line * (i == 0 ? 5px : 4px);
+                x: 0px; height: 1.5px; border-radius: 1px;
+                width: i == 1 && line == 1 ? 9px : 15px;
+                background: root.right == (i == 1) ? Palette.accent : Palette.muted;
+            }
+        }
+        Text { x: root.appearance || root.files ? 20px : 0px; width: parent.width - self.x; horizontal-alignment: center;
             text: label; font-size: 13px; font-weight: parent.chosen ? 600 : 400; color: parent.chosen ? Palette.accent : Palette.text; }
         hit := TouchArea { mouse-cursor: pointer; clicked => { if !parent.chosen { root.change(); } } }
     }
@@ -85,7 +94,7 @@ export component PreferencesPanel inherits Rectangle {
                 vertical-alignment: center; text: row.id == "dark" ? "外观" : row.label; font-weight: 500; color: Palette.ink; font-size: 14px; overflow: elide; }
             if self.hint != "" : Text { x: 10px; y: 27px; width: parent.action-end - 134px;
                 text: parent.hint; color: Palette.muted; font-size: 12px; overflow: elide; }
-            if row.toggle && !self.segmented : SwitchMark { x: parent.switch-x; checked: row.checked; }
+            if row.toggle && !self.segmented : SwitchMark { x: parent.switch-x; checked: row.checked; pressing: action-hit.pressed && action-hit.has-hover; }
             if !row.toggle && !self.segmented && !self.keycap : Text {
                 x: parent.action-end - self.width - (row.detail ? 30px : 8px); width: 204px; horizontal-alignment: right;
                 font-size: 13px; color: Palette.muted; text: row.id == "quit" ? "退出应用" : row.value; overflow: elide; }
@@ -100,7 +109,6 @@ export component PreferencesPanel inherits Rectangle {
                 x: row.id == "quit" ? parent.action-end - 76px : row.toggle && row.detail ? parent.switch-x - 10px : 0px;
                 width: row.toggle && row.detail ? 56px : parent.width - self.x;
                 mouse-cursor: pointer; clicked=>{root.action("option",row.id);}
-                if !row.toggle && row.value != "" : Tooltip { PathTip { value: row.value; } }
             }
             if self.segmented : SettingPair {
                 x: parent.action-end - self.width;
@@ -177,15 +185,18 @@ export component SettingsDetail inherits Rectangle {
                     width: root.layout ? parent.width : parent.width - self.x - 102px;
                     text: row.label; overflow: elide; color: parent.current || (root.layout && row.checked) ? Palette.accent : Palette.ink; font-size: root.layout ? 13px : 14px;
                     horizontal-alignment: root.layout ? center : left; vertical-alignment: center; }
-                if row.toggle : SwitchMark { x: parent.width - 36px; checked: row.checked; }
-                if !row.toggle : Text {
+                if row.toggle : SwitchMark { x: parent.width - 36px; checked: row.checked; pressing: hit.pressed && hit.has-hover; }
+                if !row.toggle && row.id != "file-rows" : Text {
                     x: root.layout ? 0px : parent.width - 88px; y: root.layout ? 114px : 0px;
                     height: root.layout ? 20px : parent.height; width: root.layout ? parent.width : 88px;
                     text: root.layout ? (i == 2 ? "模式与设置在下" : "隐藏状态栏") : row.value; color: row.radio ? Palette.muted : Palette.accent; font-size: 12px;
                     horizontal-alignment: root.layout ? center : right; vertical-alignment: center;
                 }
                 hit := TouchArea { mouse-cursor: pointer; clicked=>{root.choose(row.id);}
-                    if row.id.starts-with("remove-") : Tooltip { PathTip { value: row.label; } }
+                }
+                if row.id == "file-rows" : SettingPair {
+                    x: parent.width - self.width; files: true; right: row.value == "双排";
+                    change => { root.choose(row.id); }
                 }
             }
         }

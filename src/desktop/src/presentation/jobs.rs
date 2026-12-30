@@ -8,13 +8,24 @@ use crate::{
 use igo_core::{AppEntry, Catalog};
 use slint::ComponentHandle;
 use std::{
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     thread::{self, JoinHandle},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppAction {
+    Open,
+    Launch,
+    Locate,
+}
+
 pub(super) enum Event {
     Initial(Catalog),
-    Release(crate::platform::update::Outcome),
+    Release(super::update::Message),
     Language(super::language::Update),
     Files(crate::files::Update),
     FileAction(Result<(), String>),
@@ -36,23 +47,38 @@ pub(super) enum Event {
 struct Post {
     ui: slint::Weak<App>,
     tx: Sender<Event>,
+    scheduled: Arc<AtomicBool>,
 }
 impl Post {
     fn send(&self, event: Event) {
         if self.tx.send(event).is_ok() {
-            let _ = self
-                .ui
-                .upgrade_in_event_loop(|ui| ui.invoke_command("receive".into()));
+            self.wake();
+        }
+    }
+    fn wake(&self) {
+        if self.scheduled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let scheduled = self.scheduled.clone();
+        // Clear before draining so a concurrent producer can wake the next turn.
+        if self
+            .ui
+            .upgrade_in_event_loop(move |ui| {
+                scheduled.store(false, Ordering::Release);
+                ui.invoke_command("receive".into());
+            })
+            .is_err()
+        {
+            self.scheduled.store(false, Ordering::Release);
         }
     }
 }
 fn app_catalog(entries: Vec<AppEntry>, _usage: &igo_core::Usage) -> Catalog {
     #[cfg(windows)]
-    let entries = {
-        let mut entries = entries;
-        apps::unique_launchers(&mut entries, _usage);
-        entries
-    };
+    {
+        apps::catalog(entries, _usage)
+    }
+    #[cfg(not(windows))]
     Catalog::new(entries)
 }
 
@@ -137,6 +163,8 @@ struct Write {
     change: Change,
 }
 pub(super) struct Jobs {
+    #[cfg(test)]
+    pub simulate_updates: bool,
     store: Store,
     notify: Post,
     pub events: Receiver<Event>,
@@ -150,9 +178,12 @@ impl Jobs {
         let notify = Post {
             ui: ui.as_weak(),
             tx,
+            scheduled: Arc::default(),
         };
         // Save only after a real change. Drain the writer on shutdown.
         Self {
+            #[cfg(test)]
+            simulate_updates: false,
             store,
             notify,
             events,
@@ -161,13 +192,20 @@ impl Jobs {
             action: None,
         }
     }
-    pub fn language(&self) -> impl Fn(super::language::Update) + Send + 'static {
-        let notify = self.notify.clone();
-        move |update| notify.send(Event::Language(update))
+    pub fn continue_receiving(&self) {
+        self.notify.wake();
     }
-    pub fn check_update(&self) {
+    pub fn language(&self) -> impl FnMut(super::language::Update) + Send + 'static {
         let notify = self.notify.clone();
-        thread::spawn(move || notify.send(Event::Release(crate::platform::update::check())));
+        super::language::batch_updates(move |update| notify.send(Event::Language(update)))
+    }
+    pub fn update(&self, task: impl FnOnce(&dyn Fn(super::update::Message)) + Send + 'static) {
+        #[cfg(test)]
+        if self.simulate_updates {
+            return;
+        }
+        let notify = self.notify.clone();
+        thread::spawn(move || task(&|message| notify.send(Event::Release(message))));
     }
     pub fn save(&mut self, revision: u64, change: Change) {
         if self.save.is_none() {
@@ -220,11 +258,16 @@ impl Jobs {
             notify.send(Event::Directory(result));
         });
     }
-    pub fn file_worker(&self, roots: crate::storage::FilePreferences) -> crate::files::Worker {
+    pub fn index_service(
+        &self,
+        roots: crate::storage::FilePreferences,
+    ) -> Box<dyn crate::files::IndexService> {
         let notify = self.notify.clone();
-        crate::files::Worker::new(self.store.file_cache(), roots, move |view| {
-            notify.send(Event::Files(view))
-        })
+        Box::new(crate::files::Worker::new(
+            self.store.file_cache(),
+            roots,
+            move |view| notify.send(Event::Files(view)),
+        ))
     }
     pub fn open_folder(&mut self, id: String, path: std::path::PathBuf, locate: bool) {
         let notify = self.notify.clone();
@@ -248,13 +291,14 @@ impl Jobs {
             notify.send(Event::FileAction(result));
         }));
     }
-    pub fn execute(&mut self, entry: AppEntry, locate: bool) {
+    pub fn execute(&mut self, entry: AppEntry, action: AppAction) {
+        let locate = action == AppAction::Locate;
         let notify = self.notify.clone();
         self.action = Some(thread::spawn(move || {
             let result = if locate {
                 apps::locate(&entry)
             } else {
-                apps::launch(&entry)
+                apps::launch(&entry, action == AppAction::Launch)
             };
             notify.send(Event::Completed {
                 entry,

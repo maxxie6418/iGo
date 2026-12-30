@@ -1,5 +1,13 @@
 use super::*;
 
+// Cache only small lists of rank masks for unchanged segments. Never cache
+// paths, permissions, file identities or the result of a filesystem check.
+pub(super) struct Recent {
+    text: Box<str>,
+    scope: FileScope,
+    masks: Vec<(u32, u64, u8)>,
+}
+
 #[derive(Default)]
 struct Top<'a> {
     buckets: [Vec<(&'a Index, u32)>; 20],
@@ -15,6 +23,53 @@ impl<'a> Top<'a> {
             Some(())
         })
     }
+    fn collect_recent(
+        &mut self,
+        db: &'a Index,
+        q: &Query,
+        text: &str,
+        cancel: &impl Fn() -> bool,
+    ) -> Option<()> {
+        if cancel() {
+            return None;
+        }
+        if db.len() < 4096 || text.len() > 128 {
+            return self.collect(db, q, cancel);
+        }
+        if let Some(hit) = db
+            .recent
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.scope == q.scope && &*r.text == text)
+        {
+            for &(base, mask, rank) in &hit.masks {
+                self.record(db, base as usize, mask, rank as usize);
+            }
+            return Some(());
+        }
+        let mut masks = Vec::new();
+        db.collect(q, cancel, |base, mask, rank| {
+            if mask != 0 && masks.len() <= 128 {
+                masks.push((base as u32, mask, rank as u8));
+            }
+            self.record(db, base, mask, rank);
+            Some(())
+        })?;
+        if masks.len() <= 128 {
+            let mut recent = db.recent.lock().unwrap();
+            if recent.len() >= 6 {
+                recent.pop_front();
+            }
+            recent.push_back(Recent {
+                text: text.into(),
+                scope: q.scope,
+                masks,
+            });
+        }
+        Some(())
+    }
+
     fn record(&mut self, db: &'a Index, base: usize, mut mask: u64, rank: usize) {
         self.count += mask.count_ones() as usize;
         let bucket = &mut self.buckets[rank];
@@ -32,12 +87,13 @@ struct Query {
     words: Vec<String>,
     extension: Option<String>,
     suffix: Option<usize>,
-    folders: bool,
+    scope: FileScope,
     attached_extension: bool,
 }
 
 impl Query {
-    fn new(text: &str, folders: bool) -> Self {
+    fn new(text: &str, scope: impl Into<FileScope>) -> Self {
+        let scope = scope.into();
         let mut path = String::new();
         let leaf = match text.trim().rsplit_once(['/', '\\', '／', '＼']) {
             Some((p, l)) => {
@@ -49,7 +105,9 @@ impl Query {
         let mut leaf_folded = String::new();
         fold(leaf, &mut leaf_folded);
         let ext = leaf_folded.rsplit_once('.').map(|(_, e)| e).filter(|e| {
-            !folders && (1..=16).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric())
+            scope != FileScope::Folders
+                && (1..=16).contains(&e.len())
+                && e.bytes().all(|b| b.is_ascii_alphanumeric())
         });
         let mut words = Vec::new();
         for part in leaf.split_whitespace() {
@@ -75,7 +133,7 @@ impl Query {
             words,
             extension,
             suffix,
-            folders,
+            scope,
             attached_extension,
         }
     }
@@ -146,6 +204,7 @@ impl Index {
         mut record: impl FnMut(usize, u64, usize) -> Option<()>,
     ) -> Option<()> {
         let mut scratch = String::new();
+        let mut parent = String::new();
         let mut pair = Pair::default();
         let mut start = 0;
         let mut words: Vec<_> = q.words.iter().map(|w| Word::new(w)).collect();
@@ -155,9 +214,18 @@ impl Index {
                 return None;
             }
             let end = group.end as usize;
-            if !q.path.is_empty() && !group.folded.contains(&q.path) {
-                start = end;
-                continue;
+            let prefix = self
+                .prefixes
+                .get(group.prefix as usize)
+                .map_or("", Box::as_ref);
+            if !q.path.is_empty() {
+                parent.clear();
+                parent.push_str(prefix);
+                parent.push_str(&group.folded);
+                if !parent.contains(&q.path) {
+                    start = end;
+                    continue;
+                }
             }
             let cold = group.cold && q.path.is_empty();
             let bucket = |score: usize| 2 * score + usize::from(!cold || score == 9);
@@ -167,7 +235,7 @@ impl Index {
                 // deliberately allows report to be a directory token.
                 w.inherited =
                     !(q.attached_extension && j + 1 == q.words.len() && q.path.is_empty())
-                        && group.folded.contains(w.text);
+                        && (group.folded.contains(w.text) || prefix.contains(w.text));
                 if !w.inherited || (q.words.len() == 1 && q.extension.is_none()) {
                     needed |= w.mask;
                 }
@@ -183,8 +251,15 @@ impl Index {
                 let mut mask = (u64::MAX >> (64 - n)) << (start % 64);
                 start += n;
                 let dirs = block.planes[DIRECTORY];
-                if q.folders {
-                    mask &= dirs;
+                // Narrow before ranking or truncating, including inherited
+                // parent matches and bucket refill after a failed check.
+                mask &= match q.scope {
+                    FileScope::All => u64::MAX,
+                    FileScope::Folders => dirs,
+                    scope => block.planes[CATEGORY + scope as usize - FileScope::Pdf as usize],
+                };
+                if mask == 0 {
+                    continue;
                 }
                 if let Some(ext) = q.suffix {
                     mask &= block.planes[SUFFIX + ext] | if words.is_empty() { 0 } else { dirs };
@@ -337,20 +412,19 @@ impl Index {
     pub fn search_verified<'a>(
         indexes: impl IntoIterator<Item = &'a Index>,
         query: &str,
-        folders_only: bool,
+        scope: impl Into<FileScope>,
         limit: usize,
         cancel: impl Fn() -> bool,
-        mut accept: impl FnMut(&Hit) -> bool,
+        accept: impl FnMut(&Hit) -> bool,
     ) -> Option<Vec<Hit>> {
         if cancel() {
             return None;
         }
-        let mut hits = Vec::new();
         if limit == 0 {
-            return Some(hits);
+            return Some(vec![]);
         }
         let indexes: Vec<_> = indexes.into_iter().collect();
-        let q = Query::new(query, folders_only);
+        let q = Query::new(query, scope);
         let mut top = Top {
             limit,
             ..Top::default()
@@ -358,6 +432,131 @@ impl Index {
         for &index in &indexes {
             top.collect(index, &q, &cancel)?;
         }
+        Self::verify(&indexes, &q, top, cancel, accept)
+    }
+
+    /// Rank large, already segmented indexes concurrently. Only the owning
+    /// worker performs filesystem validation, in the same order as serial search.
+    pub fn search_segments<'a>(
+        indexes: impl IntoIterator<Item = &'a Index>,
+        query: &str,
+        scope: FileScope,
+        limit: usize,
+        cancel: impl Fn() -> bool + Sync,
+        accept: impl FnMut(&Hit) -> bool,
+    ) -> Option<Vec<Hit>> {
+        let indexes: Vec<_> = indexes.into_iter().collect();
+        if limit == 0
+            || indexes.len() < 4
+            || indexes.iter().map(|db| db.len()).sum::<usize>() < 250_000
+        {
+            return Self::search_verified(indexes, query, scope, limit, cancel, accept);
+        }
+        let q = Query::new(query, scope);
+        if q.words.is_empty() && q.suffix.is_some() {
+            // Pure bitmap suffix filters have only two possible ranks. Stream
+            // them in global order and stop as soon as enough *verified*
+            // candidates survive, without pre-ranking millions of names.
+            let mut accept = accept;
+            let mut hits = Vec::new();
+            for rank in [3, 2] {
+                for &db in &indexes {
+                    if cancel() {
+                        return None;
+                    }
+                    let done = db.collect(&q, &cancel, |base, mask, slot| {
+                        if slot == rank {
+                            for offset in bits(mask) {
+                                if cancel() {
+                                    return None;
+                                }
+                                let hit = db.hit(base + offset);
+                                if accept(&hit) {
+                                    hits.push(hit);
+                                    if hits.len() == limit {
+                                        return None;
+                                    }
+                                }
+                            }
+                        }
+                        Some(())
+                    });
+                    if done.is_none() {
+                        return (hits.len() == limit && !cancel()).then_some(hits);
+                    }
+                }
+            }
+            return (!cancel()).then_some(hits);
+        }
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(if indexes.len() >= 64 { 12 } else { 4 });
+        let mut top = Top {
+            limit,
+            ..Default::default()
+        };
+        let rank = |batch: &[&'a Index]| {
+            let mut partial = Top {
+                limit,
+                ..Default::default()
+            };
+            for &index in batch {
+                partial.collect_recent(index, &q, query, &cancel)?;
+            }
+            Some(partial)
+        };
+        // Dense directory trees and phonetic keys have uneven ranking costs.
+        // Bound temporary results, assign small batches on demand and merge
+        // in index order so thread timing cannot reorder tied candidates.
+        let width = indexes.len().div_ceil(workers * 8);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let run = || {
+            let mut results = Vec::new();
+            loop {
+                let start = next.fetch_add(width, std::sync::atomic::Ordering::Relaxed);
+                if start >= indexes.len() {
+                    return Some(results);
+                }
+                results.push((
+                    start,
+                    rank(&indexes[start..(start + width).min(indexes.len())])?,
+                ));
+            }
+        };
+        std::thread::scope(|pool| {
+            let mut jobs = Vec::new();
+            for _ in 1..workers {
+                if let Ok(job) = std::thread::Builder::new().spawn_scoped(pool, run) {
+                    jobs.push(job);
+                }
+            }
+            let mut results = run()?;
+            for job in jobs {
+                results.extend(job.join().expect("file search thread failed")?);
+            }
+            results.sort_unstable_by_key(|(start, _)| *start);
+            for (_, partial) in results {
+                for (i, bucket) in partial.buckets.into_iter().enumerate() {
+                    let out = &mut top.buckets[i];
+                    let available = limit - out.len();
+                    top.overflow[i] |= partial.overflow[i] || bucket.len() > available;
+                    out.extend(bucket.into_iter().take(available));
+                }
+            }
+            Some(())
+        })?;
+        Self::verify(&indexes, &q, top, cancel, accept)
+    }
+
+    fn verify(
+        indexes: &[&Index],
+        q: &Query,
+        top: Top<'_>,
+        cancel: impl Fn() -> bool,
+        mut accept: impl FnMut(&Hit) -> bool,
+    ) -> Option<Vec<Hit>> {
+        let mut hits = Vec::new();
+        let limit = top.limit;
         let mut check = |hit: Hit| {
             if cancel() {
                 return None;
@@ -382,8 +581,8 @@ impl Index {
                 // Only a rejected row in a full bucket can reach this point. Stream
                 // its tail once, without allocating all paths or rechecking its head.
                 let mut skip = limit;
-                for &db in &indexes {
-                    db.collect(&q, &cancel, |base, mask, slot| {
+                for &db in indexes {
+                    db.collect(q, &cancel, |base, mask, slot| {
                         if slot == rank {
                             for offset in bits(mask) {
                                 if skip > 0 {

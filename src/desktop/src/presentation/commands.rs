@@ -1,4 +1,4 @@
-use super::{Page, State};
+use super::{Page, State, jobs::AppAction};
 use crate::{App, platform::window};
 use igo_core::AppKind;
 use slint::{ComponentHandle, Model, ModelRc, VecModel, platform::Key};
@@ -9,6 +9,7 @@ pub(super) fn menu_items(ops: Vec<(&str, &str)>) -> ModelRc<crate::MenuItem> {
             .map(|(id, label)| crate::MenuItem {
                 id: id.into(),
                 label: label.into(),
+                checked: false,
             })
             .collect::<Vec<_>>(),
     ))
@@ -63,7 +64,7 @@ impl State {
             ]);
             label
         } else if let Some(entry) = self.apps.get(id) {
-            ops.push(("open", "打开"));
+            ops.extend([("open", "打开窗口"), ("launch-app", "启动应用")]);
             #[cfg(target_os = "macos")]
             if entry.kind == AppKind::Bundle {
                 ops.push(("locate", "在访达中显示"));
@@ -87,10 +88,10 @@ impl State {
                 "添加到收藏"
             },
         ));
-        // In the app menu the favorite action follows Open. Folder bookmarks
+        // In the app menu the favorite action follows both open actions. Folder bookmarks
         // keep their existing rename/replace order.
         if folder.is_none() && ops.len() > 2 {
-            ops[1..].rotate_right(1);
+            ops[2..].rotate_right(1);
         }
         self.menu_target = id.to_owned();
         self.menu_ops = ops.iter().map(|p| p.0).collect();
@@ -149,15 +150,32 @@ impl State {
         if self.page == Page::Note || ui.get_collapsed() {
             return;
         }
+        if self.page == Page::Home
+            && let Some(row) = ui.get_rows().row_data(0)
+            && row.calculation
+            && row.id == id
+        {
+            if action == "open"
+                && !row.missing
+                && row.location == ui.get_query()
+                && !ui.get_composing()
+            {
+                self.copy_value(ui, &row.label);
+                ui.invoke_activate();
+            }
+            return;
+        }
         if self.folder_action(ui, action, id) {
             return;
         }
-        if self.page == Page::Files && action != "choose" {
+        if ui.get_file_mode() && action != "choose" {
             self.act_on_file(ui, action, id);
             ui.invoke_activate();
             return;
         }
-        if self.page == Page::AddFavorite && matches!(action, "open" | "star" | "menu" | "locate") {
+        if self.page == Page::AddFavorite
+            && matches!(action, "open" | "launch-app" | "star" | "menu" | "locate")
+        {
             if matches!(action, "open" | "star")
                 && self.apps.get(id).is_some()
                 && !self.prefs.usage.favorites.iter().any(|f| f == id)
@@ -206,7 +224,7 @@ impl State {
                     },
                 );
             }
-            "open" | "locate" => {
+            "open" | "launch-app" | "locate" => {
                 if self.executing {
                     return;
                 }
@@ -216,7 +234,15 @@ impl State {
                 };
                 self.executing = true;
                 self.auto_hide = true;
-                self.jobs.execute(entry.clone(), action == "locate");
+                if self.v2.smart_search && action != "locate" && self.page == Page::Home {
+                    self.intent.opening(&ui.get_query(), false);
+                }
+                let operation = match action {
+                    "locate" => AppAction::Locate,
+                    "launch-app" => AppAction::Launch,
+                    _ => AppAction::Open,
+                };
+                self.jobs.execute(entry.clone(), operation);
                 ui.set_status("正在打开…".into());
             }
             "copy" => {
@@ -260,6 +286,26 @@ impl State {
     }
 
     pub fn command(&mut self, ui: &App, name: &str) {
+        if name == "toggle-auto-index" {
+            self.toggle_auto_index(ui);
+            return;
+        }
+        if name == "auto-index" {
+            self.index_command("auto");
+            return;
+        }
+        if self.workspace.active() && matches!(name, "toggle" | "show") {
+            self.close_workspace(ui, true);
+            return;
+        }
+        #[cfg(windows)]
+        if name == "quit-for-update" {
+            // The installer can request this while the launcher is hidden.
+            if self.save_for_update(ui) {
+                let _ = slint::quit_event_loop();
+            }
+            return;
+        }
         #[cfg(target_os = "macos")]
         if name == "mac-restore-dock" {
             if let Err(e) = self.resident.set_dock(self.v2.show_dock) {
@@ -314,10 +360,19 @@ impl State {
         }
         match name {
             "receive" => self.receive(ui),
+            "file-drag-end" => {
+                self.dragging_file = false;
+                self.schedule_blur(ui);
+            }
             "browse" if !ui.get_composing() => self.browse(ui),
+            "hold-window" => {
+                self.cancel_blur();
+                ui.set_held(!ui.get_held());
+                ui.invoke_activate();
+            }
             "web" => self.web(ui),
-            "pin-save" if ui.get_pin_writing() => self.add_line(ui, &ui.get_query(), true),
             "unpin" => self.unpin(ui),
+            "quick-pin" | "quick-timer" => self.quick_note(ui, name == "quick-timer"),
             "first-reminder" => self.first_reminder(ui),
             "reveal-pin" => {
                 if let Some(id) = self.marks.data.pin.clone() {
@@ -329,9 +384,6 @@ impl State {
             "note-changed" => self.note_changed(ui),
             "note-selection" => self.note_selection(ui),
             "note-layout" => self.show_note(ui, false),
-            "note-append" if self.page == Page::Note && !ui.get_composing() => {
-                self.add_line(ui, &ui.get_query(), false)
-            }
             "note-input" if self.page == Page::Note => ui.invoke_activate(),
             "note-focus" => self.show_note(ui, true),
             "note-tools" if self.page == Page::Note && self.mode_pages().count() > 1 => {
@@ -352,7 +404,7 @@ impl State {
             "animate-height" => window::resize(ui, ui.get_drawn(), true),
             "media-error" => self.toast(ui, "媒体控制不可用，请检查播放器和系统权限"),
             name if name.starts_with("media-") => self.media.command(name),
-            "preview" if self.page == Page::Files => self.toggle_preview(ui),
+            "preview" if ui.get_file_mode() => self.toggle_preview(ui),
             "cancel-service" => self.close_service(ui),
             "composition" if self.page == Page::Translation => self.prepare_translation(ui, false),
             "lookup"
@@ -372,6 +424,17 @@ impl State {
             "toggle" | "show" => self.show(ui),
             "quit" => {
                 let _ = slint::quit_event_loop();
+            }
+            "settings" if !self.workspace.embedded() => {
+                let page = match self.page {
+                    Page::Files => 4,
+                    Page::All | Page::Favorites | Page::AddFavorite => 3,
+                    Page::Translation => 5,
+                    Page::Note => 6,
+                    Page::Chat => 7,
+                    _ => 0,
+                };
+                self.open_workspace(ui, page);
             }
             "settings" => {
                 if !ui.window().is_visible() {
@@ -395,31 +458,28 @@ impl State {
             }
             "back" => self.back(ui),
             "clear" => {
+                self.choosing_result = false;
                 ui.set_query("".into());
+                ui.invoke_select_text(0, 0);
                 ui.set_editing(false);
                 self.files.pending_slash = false;
-                if self.page == Page::Files {
-                    self.files.folders = false;
-                }
                 self.render(ui, false);
                 ui.invoke_activate();
             }
             "all" if self.panel.apps => self.change(ui, Page::All),
-            "scope" if self.page == Page::Files => {
+            "scope" if ui.get_file_mode() && !self.workspace.embedded() => {
+                self.open_workspace(ui, 4)
+            }
+            "scope" if ui.get_file_mode() => {
                 self.change(ui, Page::Settings);
                 self.category = 3;
                 self.settings_rows(ui);
                 self.open_detail(ui, "files");
             }
-            "search-more" | "search-type"
-                if matches!(self.page, Page::Files | Page::Home | Page::All) =>
-            {
-                let ops = if name == "search-type" {
-                    vec![
-                        ("toolbar-files", "文件与文件夹"),
-                        ("toolbar-folders", "仅文件夹"),
-                    ]
-                } else if self.page == Page::Files {
+            "search-type" if ui.get_file_mode() => self.show_file_scopes(ui),
+            "search-more" if matches!(self.page, Page::Files | Page::Home | Page::All) => {
+                ui.set_tool_focus(-1);
+                let mut ops = if ui.get_file_mode() {
                     vec![
                         ("toolbar-refresh", "刷新文件索引"),
                         ("toolbar-scope", "文件搜索设置"),
@@ -431,30 +491,33 @@ impl State {
                         ("toolbar-settings", "设置"),
                     ]
                 };
+                ops.push((
+                    "toolbar-hold-window",
+                    if ui.get_held() {
+                        "取消固定搜索窗"
+                    } else {
+                        "临时固定搜索窗"
+                    },
+                ));
                 self.menu_target = "toolbar".into();
                 self.menu_ops = ops.iter().map(|v| v.0).collect();
                 ui.set_menu_index(0);
-                ui.set_menu(
-                    if name == "search-type" {
-                        "搜索类型"
-                    } else {
-                        "更多搜索操作"
-                    }
-                    .into(),
-                );
+                ui.set_menu("更多搜索操作".into());
                 ui.set_actions(menu_items(ops));
             }
-            "folders" if self.page == Page::Files && !ui.get_composing() => {
-                self.files.folders = true;
-                self.render(ui, false);
-                ui.invoke_activate();
+            "mixed" | "folders" | "file-pdf" | "file-docs" | "file-image" | "file-text"
+            | "file-zip"
+                if ui.get_file_mode() && !ui.get_composing() =>
+            {
+                self.choosing_result = false;
+                self.change_file_scope(ui, name);
             }
             "files" => self.switch(ui, Page::Files),
             "apps" => self.switch(ui, Page::Home),
             "translation" => self.switch(ui, Page::Translation),
             "chat" => self.switch(ui, Page::Chat),
             "refresh" if matches!(self.page, Page::Chat | Page::Translation) => {}
-            "refresh" if self.page == Page::Files => self.files.refresh(),
+            "refresh" if ui.get_file_mode() => self.files.refresh(),
             "favorites" if self.panel.apps => self.change(ui, Page::Favorites),
             "add-favorite"
                 if self.panel.apps
@@ -489,6 +552,7 @@ impl State {
             }
             "edit" if self.page == Page::Note => self.input_state(ui),
             "edit" => {
+                self.choosing_result = false;
                 self.dismiss(ui);
                 self.prefix(ui);
                 self.render(ui, false);
@@ -518,7 +582,6 @@ impl State {
         }
         if !repeat {
             self.auto_hide = false;
-            self.backspace_return = false;
         }
         if self.detail.is_some() {
             self.detail_key(ui, ch, shift, repeat);
@@ -537,7 +600,7 @@ impl State {
             if ch == char::from(Key::Escape) {
                 return true;
             }
-            if ui.get_media().active && (ch == ' ' || ch == char::from(Key::Return)) {
+            if ui.get_media_visible() && (ch == ' ' || ch == char::from(Key::Return)) {
                 if !repeat {
                     let media = ui.get_media();
                     if media.needs_access {
@@ -586,7 +649,7 @@ impl State {
                 ctrl,
                 shift,
                 alt,
-                self.page == Page::Files && ui.get_anchor() == ui.get_cursor(),
+                ui.get_file_mode() && ui.get_anchor() == ui.get_cursor(),
             ) {
                 if !repeat {
                     self.choose(ui, index);
@@ -609,15 +672,27 @@ impl State {
         {
             return true;
         }
+        if alt
+            && !ctrl
+            && !shift
+            && is(Key::UpArrow)
+            && !ui.get_blank()
+            && !ui.get_settings()
+            && !ui.get_chatting()
+        {
+            if !repeat {
+                self.quick_note(ui, false);
+            }
+            return true;
+        }
         if is(Key::Escape) {
             if !repeat {
                 if cfg!(target_os = "macos")
                     && self.page == Page::Home
+                    && !self.choosing_result
                     && ui.get_query().trim().is_empty()
                 {
                     self.hide(ui);
-                } else if self.page == Page::Note && !ui.get_query().is_empty() {
-                    self.replace_input(ui, "");
                 } else {
                     self.back(ui)
                 }
@@ -630,7 +705,7 @@ impl State {
             }
             return true;
         }
-        if !ui.get_settings() && binding == Some(4) && ui.get_media().active {
+        if !ui.get_settings() && binding == Some(4) && ui.get_media_visible() {
             if !repeat {
                 ui.set_media_focus(true);
             }
@@ -652,9 +727,53 @@ impl State {
             }
             return true;
         }
+        if self.page == Page::Home
+            && is(Key::Tab)
+            && !ctrl
+            && !alt
+            && !shift
+            && let Some(row) = ui.get_rows().row_data(0)
+            && row.calculation
+            && !row.missing
+            && row.location == ui.get_query()
+        {
+            if !repeat && !ui.get_composing() {
+                self.replace_input(ui, &row.label);
+                self.choosing_result = false;
+                self.render(ui, false);
+                ui.invoke_activate();
+            }
+            return true;
+        }
         if binding == Some(2) {
             if !repeat && !ui.get_settings() {
                 self.next_mode(ui);
+            }
+            return true;
+        }
+        if !ui.get_settings() && ch == ' ' && !ctrl && !alt && !shift && !repeat && self.suffix(ui)
+        {
+            return true;
+        }
+        if ctrl
+            && !alt
+            && is(Key::Return)
+            // Earlier versions allowed a custom preview shortcut here.
+            && !(binding == Some(6) && ui.get_file_mode() && ui.global::<crate::Preview>().get_enabled())
+            && matches!(
+                self.page,
+                Page::Home | Page::All | Page::Favorites | Page::Files | Page::Translation
+            )
+        {
+            if !repeat {
+                self.switch(
+                    ui,
+                    if shift {
+                        Page::Translation
+                    } else {
+                        Page::Files
+                    },
+                );
             }
             return true;
         }
@@ -687,35 +806,35 @@ impl State {
             }
             return is(Key::Return);
         }
-        if self.backspace_return && repeat && is(Key::Backspace) {
-            return true;
-        }
-        if self.panel.apps
-            && matches!(self.page, Page::Files | Page::Translation | Page::Chat)
-            && !ctrl
-            && !alt
-            && !shift
-            && is(Key::Backspace)
-        {
-            if !repeat {
-                self.backspace_return = true;
-                self.switch(ui, Page::Home);
-            }
-            return true;
-        }
         if matches!(self.page, Page::Translation | Page::Chat) {
             return self.language_key(ui, ch, ctrl, shift, repeat);
         }
-        if ctrl && is(Key::Return) && matches!(self.page, Page::Home | Page::All | Page::Favorites)
+        // Leave caret movement, text selection and IME navigation to the editor.
+        if ui.get_file_mode()
+            && is(Key::RightArrow)
+            && !ctrl
+            && !shift
+            && !alt
+            && ui.get_cursor() == ui.get_anchor()
+            && ui.get_cursor() == ui.get_query().len() as i32
+            && ui.get_selected() >= 0
+            && ui.global::<crate::Preview>().get_enabled()
+            && !ui.global::<crate::Preview>().get_expanded()
         {
-            if !repeat && self.enabled(Page::Translation) && !ui.get_query().trim().is_empty() {
-                self.switch(ui, Page::Translation);
-                if self.prefs.tools.local {
-                    self.language.provider = crate::storage::Provider::Local;
-                    self.prepare_translation(ui, true);
-                }
+            if !repeat {
+                self.toggle_preview(ui);
             }
             return true;
+        }
+        if ui.get_result_columns() == 1
+            && (is(Key::LeftArrow)
+                || is(Key::RightArrow)
+                || is(Key::Home)
+                || is(Key::End)
+                || ctrl && ch.eq_ignore_ascii_case(&'a'))
+        {
+            self.choosing_result = false;
+            self.close_preview(ui);
         }
         if ui.get_settings() {
             return false;
@@ -726,16 +845,13 @@ impl State {
             }
             return true;
         }
-        if self.page == Page::Files
-            && binding == Some(6)
-            && ui.global::<crate::Preview>().get_enabled()
-        {
+        if ui.get_file_mode() && binding == Some(6) && ui.global::<crate::Preview>().get_enabled() {
             if !repeat {
                 self.toggle_preview(ui);
             }
             return true;
         }
-        if self.page == Page::Files && ctrl && shift && ch.eq_ignore_ascii_case(&'s') {
+        if ui.get_file_mode() && ctrl && shift && ch.eq_ignore_ascii_case(&'s') {
             if !repeat {
                 self.command(ui, "scope");
             }
@@ -791,7 +907,7 @@ impl State {
         }
         let op = if (shift && is(Key::F10)) || is(Key::Menu) {
             "menu"
-        } else if self.page == Page::Files
+        } else if ui.get_file_mode()
             && ctrl
             && ch.eq_ignore_ascii_case(&'c')
             && ui.get_anchor() == ui.get_cursor()

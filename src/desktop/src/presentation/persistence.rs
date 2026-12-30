@@ -17,16 +17,20 @@ impl Writes {
     pub fn pending_retry(&self) -> bool {
         self.failed.contains(&true)
     }
+    pub fn settled(&self) -> bool {
+        self.latest == [0; Document::COUNT] && !self.pending_retry()
+    }
     fn begin(&mut self, document: Document) -> u64 {
-        self.next = self.next.wrapping_add(1);
+        self.next = self.next.wrapping_add(1).max(1);
         self.latest[document as usize] = self.next;
         self.next
     }
     fn accept(&mut self, revision: u64, success: bool, document: Document) -> bool {
         let i = document as usize;
-        if self.latest[i] != revision {
+        if revision == 0 || self.latest[i] != revision {
             return false;
         }
+        self.latest[i] = 0;
         self.failed[i] = !success;
         true
     }
@@ -54,7 +58,12 @@ impl State {
         self.queue_write(Change::Marks(Box::new(self.marks.data.clone())));
     }
     pub(super) fn persist_panel(&mut self) {
-        self.queue_write(Change::Panel(self.panel.clone()));
+        // Changing a layout or search engine must not persist the startup fallback.
+        let mut panel = self.panel.clone();
+        if self.temporary_apps {
+            panel.apps = false;
+        }
+        self.queue_write(Change::Panel(panel));
     }
     pub(super) fn persist_note(&mut self, bytes: Vec<u8>) {
         self.queue_write(Change::Note(bytes));
@@ -147,7 +156,9 @@ mod tests {
     #[test]
     fn stale_note_acknowledgements_and_panel_retries_are_independent() {
         let mut writes = super::Writes::default();
+        assert!(writes.settled());
         let first = writes.begin(Document::Note);
+        assert!(!writes.settled());
         let panel = writes.begin(Document::Panel);
         let second = writes.begin(Document::Note);
         assert!(!writes.accept(first, true, Document::Note));
@@ -156,10 +167,12 @@ mod tests {
         let retry_panel = writes.begin(Document::Panel);
         assert!(writes.accept(retry_panel, true, Document::Panel));
         assert!(writes.pending_retry());
+        assert!(!writes.settled());
         let retry_note = writes.begin(Document::Note);
         assert!(writes.accept(retry_note, true, Document::Note));
         assert!(!writes.accept(second, false, Document::Note));
         assert!(!writes.pending_retry());
+        assert!(writes.settled());
     }
     #[test]
     fn stale_success_does_not_clear_a_later_failure() {

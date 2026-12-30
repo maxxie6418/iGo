@@ -5,6 +5,32 @@ use objc2::{AnyThread, rc::Retained};
 use objc2_foundation::{NSAttributedString, NSMutableAttributedString, NSRange, NSString};
 
 use crate::platform::note_common::Marker;
+
+// Match Editor::paragraphs, excluding list prefixes, checkboxes and newlines.
+pub(super) fn pin_range(text: &str, index: usize) -> Option<NSRange> {
+    let mut lines = text.split('\n');
+    let mut offset = 0;
+    for _ in 0..index {
+        offset += lines.next()?.encode_utf16().count() + 1;
+    }
+    let line = lines.next()?;
+    let marker = Marker::parse(line);
+    let body = line[marker.prefix().len()..].trim_start();
+    offset += line[..line.len() - body.len()].encode_utf16().count();
+    let length = body.trim_end().encode_utf16().count();
+    (length > 0).then_some(NSRange::new(offset, length))
+}
+
+#[test]
+fn pin_excludes_markers_and_uses_utf16_across_lines() {
+    let text = "🍎\r\n☐  开会📌  \n\n12. 交付";
+    assert_eq!(pin_range(text, 0), Some(NSRange::new(0, 2)));
+    assert_eq!(pin_range(text, 1), Some(NSRange::new(7, 4)));
+    assert_eq!(pin_range(text, 2), None);
+    assert_eq!(pin_range(text, 3), Some(NSRange::new(19, 2)));
+    assert_eq!(pin_range(text, 4), None);
+}
+
 pub fn current(value: &NSString, index: usize) -> (NSRange, Marker) {
     let span = value.lineRangeForRange(NSRange::new(index, 0));
     let marker = Marker::parse(&value.substringWithRange(span).to_string());

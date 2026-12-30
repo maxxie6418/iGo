@@ -1,6 +1,6 @@
 #requires -Version 7.0
 # Test B in a fresh profile using only a freshly generated tree. All key messages
-# are directed to our own panel. Only the two preview controls receive clicks. No Enter, global keys or file opens.
+# and control clicks are directed to our own panel. No Enter, global keys or file opens.
 [CmdletBinding()]
 param([string]$Exe = "$PSScriptRoot/../target/release/iGo.exe",
       [ValidateRange(0,10000)][int]$SampleFiles=0)
@@ -21,6 +21,7 @@ $tree = Join-Path $run 'tree'
 $profiles = Join-Path $run 'profile'
 $store = Join-Path $profiles 'iGo/rewrite'
 $settings = Join-Path $store 'settings.json'
+$interaction = Join-Path $store 'interaction.json'
 $snapshot = Join-Path $store 'cache/files.bin'
 [void](New-Item -Path $run -ItemType Directory)
 [void][IO.Directory]::CreateDirectory($store)
@@ -33,6 +34,8 @@ for($i=0;$i -lt $SampleFiles;$i++){
 $files = @{ enabled=$true; standard=@($false,$false,$false); extra=@($tree) }
 $json = @{ version=1; data=@{icons=$false;hide_on_blur=$false;files=$files;tools=@{media=$false}} } | ConvertTo-Json -Depth 6 -Compress
 [IO.File]::WriteAllText($settings,$json)
+# Keep the default split toolbar, with a deterministic opaque background.
+[IO.File]::WriteAllText($interaction,'{"version":1,"data":{"frost":false}}')
 $anchor = $null
 $app = $null
 $report = Join-Path $run 'states.csv'
@@ -87,6 +90,14 @@ function Send-FileKey([int]$Code) {
     } else { [WindowProbe]::Key($app,$p,$Code) }
     Start-Sleep -Milliseconds 50
 }
+function Invoke-FileButton([string]$Action) {
+    Confirm-FileProfile
+    $p = [WindowProbe]::Visible($app)
+    if (!$p -or !$p.Expanded -or ![WindowProbe]::Resident($app)) { throw 'Missing owned expanded file panel' }
+    if ($Action -eq 'clear' -and ![WindowProbe]::Matches($app,$p,'edited')) { throw 'Missing clear control' }
+    [FileProbe]::Button($app,$p.Handle,$p.Dpi,$p.Height,$Action)
+    Start-Sleep -Milliseconds 80
+}
 function Read-FilePixel($Panel,[int]$X,[int]$Y) {
     [FileProbe]::Pixel($app,$Panel.Handle,$Panel.Px($X),$Panel.Px($Y))
 }
@@ -101,23 +112,24 @@ function Save-FilePanel($Panel,[string]$Stage) {
         $bmp.Save((Join-Path $run "$Stage.png"),[Drawing.Imaging.ImageFormat]::Png)
     } finally { $bmp.Dispose() }
 }
-function Get-SelectedRows($Panel,[int]$Color) {
-    if ($Panel.Height -ge $Panel.Px(420)) {
-        foreach ($i in 0..6) {
-            if ((Read-FilePixel $Panel 15 (121+46*$i)) -eq $Color) { $i }
+function Get-SelectedRows($Panel,[bool]$Dark,[bool]$Single=$false) {
+    if ($Panel.Height -ge $Panel.Px(425)) {
+        $start, $stride, $last = if ($Single) { 115,32,8 } else { 117,42,6 }
+        foreach ($i in 0..$last) {
+            if ([FileProbe]::Selected((Read-FilePixel $Panel 15 ($start+$stride*$i)),$Dark)) { $i }
         }
     } else {
         # A short work area scrolls the seven hits. Locate each highlighted
         # band without assuming that the first hit is still visible.
         $inside = $false
-        for ($y=100; $Panel.Px($y) -lt $Panel.Height; $y+=10) {
-            $hit = (Read-FilePixel $Panel 15 $y) -eq $Color
+        for ($y=101; $Panel.Px($y+32) -lt $Panel.Height; $y+=10) {
+            $hit = [FileProbe]::Selected((Read-FilePixel $Panel 15 $y),$Dark)
             if ($hit -and !$inside) { -1 }
             $inside = $hit
         }
     }
 }
-function Wait-FilePanel([string]$Stage,[string]$Mode,[int]$Rows=0,[switch]$Save) {
+function Wait-FilePanel([string]$Stage,[string]$Mode,[int]$Rows=0,[switch]$Save,[switch]$Single,[switch]$Preview) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $visible = ''
     do {
@@ -128,38 +140,34 @@ function Wait-FilePanel([string]$Stage,[string]$Mode,[int]$Rows=0,[switch]$Save)
         $visible = "$($p.Width)x$($p.Height) dpi=$($p.Dpi)"
         if ($Mode -ne 'apps' -and !$p.Expanded) { continue }
         if ($anchor -and ($anchor.Left -ne $p.Left -or $anchor.Top -ne $p.Top)) { throw "Anchor moved at $Stage" }
-        if ($Mode -eq 'settings') {
-            if ((Read-FilePixel $p 109 201) -ne 0xe7f5ff) { continue }
-            # Confirm the file tab is enabled and ALL three actual standard folder
-            # switches are off before the first non-empty query can create a worker.
-            if ((Read-FilePixel $p 555 121) -ne 0x228be6) { continue }
-            $disabled = 0
-            foreach ($y in 213,259,305) {
-                if ((Read-FilePixel $p 576 $y) -eq 0xdee2e6) { $disabled++ }
-            }
-            if ($disabled -ne 3) { continue }
-        } elseif ($Mode -in 'apps','query','browse') {
-            $state = switch ($Mode) { 'apps' { 'home' } 'browse' { 'browse' } 'query' { 'results' } }
+        if ($Mode -in 'modes','detail','enabled','disabled','roots','single','double') {
+            if (![FileProbe]::Settings($app,$p.Handle,$p.Dpi,$p.Height,$Mode)) { continue }
+        } elseif ($Mode -in 'apps','appearance','browse') {
+            $state = if ($Mode -eq 'apps') { 'home' } else { $Mode }
             if (![WindowProbe]::Matches($app,$p,$state)) { continue }
         } else {
-            if ((Read-FilePixel $p 484 73) -ne 0xffffff -or (Read-FilePixel $p 457 73) -ne 0xf1f3f5) { continue }
-            if ($Mode -eq 'empty') {
-                if (![WindowProbe]::Matches($app,$p,'prompt') -or ![WindowProbe]::Matches($app,$p,'blank')) { continue }
-            } elseif ($Rows -eq 7) {
-                if ((Read-FilePixel $p 400 100) -eq 0xe9ecef) { continue }
-                if ($p.Height -ge $p.Px(420) -and ![FileProbe]::Rows($app,$p.Handle,$p.Dpi,$p.Height,7)) { continue }
-                # A stale snapshot may first show a valid row which moves down
-                # as new hits arrive. The selection follows the item, not slot 0.
-                $indices=@(Get-SelectedRows $p 0xe7f5ff)
-                if($indices.Count -ne 1){continue}
-                $script:previewIndex=$indices[0]
-            } elseif (![WindowProbe]::Matches($app,$p,'selected') -or
-                    ![FileProbe]::Rows($app,$p.Handle,$p.Dpi,$p.Height,$Rows)) { continue }
-            if ($Mode -eq 'folders' -and (Read-FilePixel $p 48 69) -ne 0xe7f5ff) { continue }
+            if (![FileProbe]::Files($app,$p.Handle,$p.Dpi,$p.Height)) { continue }
+            $blank = $Mode -in 'blank','blank-folders'
+            $state = if ($blank) { 'blank' } else { 'edited' }
+            if (![WindowProbe]::Matches($app,$p,$state)) { continue }
+            # Sample left padding, clear of the label and chevron.
+            if (((Read-FilePixel $p 18 76) -eq 0xe7f5ff) -ne ($Mode -in 'folders','blank-folders')) { continue }
+            if ([FileProbe]::Preview($app,$p.Handle,$p.Dpi) -ne [bool]$Preview) { continue }
+            if (![FileProbe]::Rows($app,$p.Handle,$p.Dpi,$p.Height,$Rows,$Single)) { continue }
+            # A stale snapshot may first show a valid row which moves down
+            # as new hits arrive. The selection follows the item, not slot 0.
+            $indices=@(Get-SelectedRows $p $false $Single)
+            if ($blank) {
+                if ($indices.Count) { continue }
+                $script:previewIndex = -1
+            } else {
+                if ($indices.Count -ne 1) { continue }
+                $script:previewIndex = $indices[0]
+            }
         }
         if (!$anchor) { $script:anchor = $p }
         if ($Save) {
-            if ($Mode -in 'apps','query','browse') { throw 'Cannot capture real application results' }
+            if ($Mode -in 'apps','browse') { throw 'Cannot capture real application results' }
             Save-FilePanel $p $Stage
         }
         $app.Refresh()
@@ -171,9 +179,20 @@ function Wait-FilePanel([string]$Stage,[string]$Mode,[int]$Rows=0,[switch]$Save)
     throw "Timeout at $Stage ($visible), expected mode=$Mode rows=$Rows"
 }
 
-function Set-PreviewOption([bool]$Enabled) {
-    $p=[WindowProbe]::Visible($app)
-    [FileProbe]::PreviewButton($app,$p.Handle,$p.Dpi,$true)
+function Open-FileSettings([string]$Prefix) {
+    Send-FileKey 0x70
+    foreach ($i in 1..3) { Send-FileKey 0x27 }
+    Wait-FilePanel "$Prefix-modes" modes
+    Invoke-FileButton 'detail'
+    Wait-FilePanel "$Prefix-settings" detail -Save
+}
+function Set-PreviewOption([bool]$Enabled,[string]$Prefix) {
+    $before,$after = if ($Enabled) { 'disabled','enabled' } else { 'enabled','disabled' }
+    Wait-FilePanel "$Prefix-before" $before
+    Invoke-FileButton 'preview'
+    Wait-FilePanel "$Prefix-after" $after -Save
+    Invoke-FileButton 'save'
+    Wait-FilePanel "$Prefix-saved" modes
     $path=Join-Path $store 'preview.json'
     for($attempt=0;$attempt -lt 80;$attempt++) {
         Start-Sleep -Milliseconds 50
@@ -181,13 +200,27 @@ function Set-PreviewOption([bool]$Enabled) {
     }
     throw "Preview preference was not persisted"
 }
+function Set-FileLayout([string]$Prefix,[bool]$Single) {
+    Open-FileSettings $Prefix
+    $before,$after = if ($Single) { 'double','single' } else { 'single','double' }
+    Wait-FilePanel "$Prefix-before" $before
+    Invoke-FileButton $after
+    Wait-FilePanel "$Prefix-after" $after -Save
+    Invoke-FileButton 'save'
+    Wait-FilePanel "$Prefix-saved" modes
+    for($attempt=0;$attempt -lt 80;$attempt++) {
+        Start-Sleep -Milliseconds 50
+        $prefs=([IO.File]::ReadAllText($interaction)|ConvertFrom-Json -AsHashtable).data
+        if (!$prefs.frost -and [bool]$prefs['compact_files'] -eq $Single) {
+            Send-FileKey 0x1b
+            return
+        }
+    }
+    throw "File layout was not persisted"
+}
 function Test-FilePreview {
-    Send-FileKey 0x70
-    Send-FileKey 0x27
-    Send-FileKey 0x27
-    Wait-FilePanel '12-preview-off' settings -Save
-    Set-PreviewOption $true
-    Wait-FilePanel '13-preview-enabled' settings -Save
+    Open-FileSettings '12'
+    Set-PreviewOption $true '13'
     Stop-FileInstance
     [IO.File]::WriteAllText((Join-Path $tree 'view.txt'),"川西自驾路线  ·  第一天 前往新都桥。第二天清晨沿河谷出发。")
     foreach ($name in 'v-旅行预算.xlsx','v-清单.pdf','v-川西行程.docx','v-预算复核.csv') {
@@ -209,15 +242,23 @@ function Test-FilePreview {
     Send-FileKey 0x56
     Confirm-FileSnapshot 8
     Wait-FilePanel '15-closed' files 7 -Save
-    $p=[WindowProbe]::Visible($app)
-    [FileProbe]::PreviewButton($app,$p.Handle,$p.Dpi,$false)
+    Invoke-FileButton 'expand'
+    Wait-FilePanel '15-open' files 7 -Preview
+    $initial=$previewIndex
+    # Save changes through the real file settings while the preview is open.
+    Set-FileLayout '15-single' $true
+    Wait-FilePanel '15-compact' files 7 -Single -Preview -Save
+    if ($previewIndex -ne $initial) { throw 'Selection changed on switch to single rows' }
+    Set-FileLayout '15-double' $false
+    Wait-FilePanel '15-expanded' files 7 -Preview -Save
+    if ($previewIndex -ne $initial) { throw 'Selection changed on switch to double rows' }
     $seenImage=$false
     for($i=0;$i -lt 7;$i++) {
         Start-Sleep -Milliseconds 330
         $p=[WindowProbe]::Visible($app)
         if(!$p -or !$p.Expanded -or $anchor.Top -ne $p.Top -or $anchor.Left -ne $p.Left){throw "Layout changed at preview $i"}
-        if ((Read-FilePixel $p 400 100) -ne 0xe9ecef) { throw "Preview did not open at $i" }
-        $indices=@(Get-SelectedRows $p 0xe7f5ff)
+        if (![FileProbe]::Preview($app,$p.Handle,$p.Dpi)) { throw "Preview did not open at $i" }
+        $indices=@(Get-SelectedRows $p $false)
         if ($indices.Count -ne 1 -or ($previewIndex -ge 0 -and $indices[0] -ne ($previewIndex+$i)%7)) {
             throw "Missing selection $i"
         }
@@ -228,33 +269,34 @@ function Test-FilePreview {
     if(!$seenImage){throw 'Decoded sample image was not visible'}
     Send-FileKey 0x1b
     Wait-FilePanel '17-closed' files 7 -Save
-    Send-FileKey 0x70
-    Send-FileKey 0x27
-    Send-FileKey 0x27
-    Wait-FilePanel '18-settings' settings
-    Set-PreviewOption $false
+    Invoke-FileButton 'expand'
+    Wait-FilePanel '17-reopened' files 7 -Preview
+    Invoke-FileButton 'clear'
+    Wait-FilePanel '17-cleared' blank -Save
+    Send-FileKey 0x56
+    Wait-FilePanel '17-new-query' files 7
+    Open-FileSettings '18'
+    Set-PreviewOption $false '18'
     Send-FileKey 0x1b
     Wait-FilePanel '19-search-without-preview' files 7 -Save
     Confirm-FileProfile
     # Use the same seven known items after a theme change. Re-enable
     # explicitly and confirm settings did not reopen content automatically.
-    Send-FileKey 0x70
-    Send-FileKey 0x27
-    Send-FileKey 0x27
-    Wait-FilePanel '20-settings' settings
-    Set-PreviewOption $true
+    Open-FileSettings '20'
+    Set-PreviewOption $true '20'
     Send-FileKey 0x1b
     Wait-FilePanel '21-reenabled' files 7
     Send-FileKey 0x70
-    Start-Sleep -Milliseconds 300
+    Send-FileKey 0x27
+    Wait-FilePanel '21-appearance' appearance
     $p=[WindowProbe]::Visible($app)
     [WindowProbe]::ToggleFirstSetting($app,$p,$false)
     Start-Sleep -Milliseconds 350
     Send-FileKey 0x1b
     Start-Sleep -Milliseconds 450
     $p=[WindowProbe]::Visible($app)
-    if(!$p.Expanded -or (Read-FilePixel $p 530 150) -ne 0x20232a){throw 'Unexpected dark file layout'}
-    [FileProbe]::PreviewButton($app,$p.Handle,$p.Dpi,$false)
+    if(!$p.Expanded -or (Read-FilePixel $p 348 14) -ne 0x24292d -or [FileProbe]::Preview($app,$p.Handle,$p.Dpi)){throw 'Unexpected dark file layout'}
+    Invoke-FileButton 'expand'
     $seenImage=$false
     for($i=0;$i -lt 7;$i++){
         Start-Sleep -Milliseconds 320
@@ -277,11 +319,11 @@ function Test-FilePreview {
     for($i=0;$i -lt 70;$i++){
         Start-Sleep -Milliseconds 100
         $p=[WindowProbe]::Visible($app)
-        if (!$p -or !$p.Expanded -or (Read-FilePixel $p 400 100) -eq 0x333843) {continue}
+        if (!$p -or !$p.Expanded -or [FileProbe]::Preview($app,$p.Handle,$p.Dpi)) {continue}
         # A transient empty list during refresh is not proof of deselection.
-        if ($p.Height -ge $p.Px(420) -and ![FileProbe]::Rows($app,$p.Handle,$p.Dpi,$p.Height,7)) {continue}
-        $selected=@(Get-SelectedRows $p 0x193d5f)
-        if (!$selected.Count -and (Read-FilePixel $p 530 150) -eq 0x20232a) {break}
+        if (![FileProbe]::Rows($app,$p.Handle,$p.Dpi,$p.Height,7,$false)) {continue}
+        $selected=@(Get-SelectedRows $p $true)
+        if (!$selected.Count -and (Read-FilePixel $p 348 14) -eq 0x24292d) {break}
     }
     if ($i -ge 70) {throw 'Replacement retained selection or prior preview'}
     Save-FilePanel $p '23-replaced'
@@ -306,10 +348,10 @@ function Test-FileParentHints {
         for ($attempt = 0; $attempt -lt 70; $attempt++) {
             Start-Sleep -Milliseconds 100
             $p = [WindowProbe]::Visible($app)
-            if ($p -and $p.Expanded -and (Read-FilePixel $p 484 73) -eq 0x404d61 -and
-                (Read-FilePixel $p 15 121) -eq 0x193d5f -and
-                ((Read-FilePixel $p 400 100) -eq 0x333843) -eq $preview -and
-                [FileProbe]::Rows($app,$p.Handle,$p.Dpi,$p.Height,4)) { break }
+            if ($p -and $p.Expanded -and [FileProbe]::Files($app,$p.Handle,$p.Dpi,$p.Height) -and
+                [FileProbe]::Selected((Read-FilePixel $p 15 117),$true) -and
+                [FileProbe]::Preview($app,$p.Handle,$p.Dpi) -eq $preview -and
+                [FileProbe]::Rows($app,$p.Handle,$p.Dpi,$p.Height,4,$false)) { break }
         }
         if ($attempt -eq 70 -or $p.Top -ne $anchor.Top -or $p.Left -ne $anchor.Left) {
             throw "Unexpected same-name layout at $stage"
@@ -323,9 +365,9 @@ function Test-FileParentHints {
             foreach ($i in 0..3) {
                 $line = [Collections.Generic.List[int]]::new()
                 $ink = 0
-                foreach ($y in 123..138) {
+                foreach ($y in 119..133) {
                     foreach ($x in 61..208) {
-                        $r=[int]$bmp.GetPixel($p.Px($x),$p.Px($y+46*$i)).R
+                        $r=[int]$bmp.GetPixel($p.Px($x),$p.Px($y+42*$i)).R
                         if ($r -gt 120) { $ink++ }
                         $line.Add($r)
                     }
@@ -341,7 +383,7 @@ function Test-FileParentHints {
                 $lines += ,$line
             }
         } finally { $bmp.Dispose() }
-        if (!$preview) { [FileProbe]::PreviewButton($app,$p.Handle,$p.Dpi,$false) }
+        if (!$preview) { Invoke-FileButton 'expand' }
     }
     Write-Host 'Verified four distinct year and branch hints before and after preview expansion.'
 }
@@ -356,10 +398,13 @@ function Start-FileInstance([string]$Prefix) {
     $script:app = [Diagnostics.Process]::Start($options)
     Start-Sleep -Milliseconds 700
     Wait-FilePanel "$Prefix-home" apps
-    Send-FileKey 0x70
-    Send-FileKey 0x27
-    Send-FileKey 0x27
-    Wait-FilePanel "$Prefix-settings" settings -Save
+    # Confirm the service and all three actual standard path toggles before
+    # switching modes. Entering file mode warms the index even before typing.
+    Open-FileSettings $Prefix
+    foreach ($i in 1..6) { Send-FileKey 0x28 }
+    Wait-FilePanel "$Prefix-roots" roots -Save
+    Send-FileKey 0x1b
+    Wait-FilePanel "$Prefix-closed" modes
     Send-FileKey 0x1b
     Wait-FilePanel "$Prefix-ready" apps
     Send-FileKey 9
@@ -381,13 +426,11 @@ function Stop-FileInstance {
 try {
     Start-FileInstance '01'
     if ([IO.File]::Exists($snapshot)) { throw 'File index created before entering file mode' }
-    Send-FileKey 9
-    Start-Sleep -Milliseconds 350
-    Wait-FilePanel '02-tab' empty -Save
-    if ([IO.File]::Exists($snapshot)) { throw 'File index created by an empty file query' }
     $start = [Diagnostics.Stopwatch]::StartNew()
-    Send-FileKey 0x56
+    Send-FileKey 9
     Confirm-FileSnapshot 3
+    Wait-FilePanel '02-tab' blank -Save
+    Send-FileKey 0x56
     Wait-FilePanel '03-query' files 2 -Save
     Write-Host "New snapshot and first results sampled after $($start.ElapsedMilliseconds) ms, $($SampleFiles+3) entries, includes probe waits and capture."
     $added = Join-Path $tree 'vzz-new.txt'
@@ -400,23 +443,40 @@ try {
     [IO.File]::Delete($renamed)
     Confirm-FileSnapshot 3
     Send-FileKey 8
-    Start-Sleep -Milliseconds 350
-    Wait-FilePanel '06-back' query
+    Wait-FilePanel '06-back' blank -Save
+    # An index refresh and keyboard navigation must not restore a stale hit.
+    [IO.File]::WriteAllText($added,'')
+    Confirm-FileSnapshot 4
+    Send-FileKey 0x28
+    Wait-FilePanel '06-refreshed' blank
+    [IO.File]::Delete($added)
+    Confirm-FileSnapshot 3
+    Send-FileKey 8
+    Wait-FilePanel '06-empty-back' blank
     Send-FileKey 0x1b
-    Wait-FilePanel '07-clear' browse
+    Wait-FilePanel '07-exit' browse
     Send-FileKey 0xbf
+    Wait-FilePanel '08-prefix' blank
     Send-FileKey 0xbf
+    Wait-FilePanel '08-folder-prefix' blank-folders
     Send-FileKey 0x56
     Wait-FilePanel '08-folders' folders 1 -Save
-    Send-FileKey 8
-    Start-Sleep -Milliseconds 350
-    Wait-FilePanel '09-released' query
+    Invoke-FileButton 'clear'
+    Wait-FilePanel '09-clear' blank-folders -Save
+    Send-FileKey 0x56
+    Wait-FilePanel '09-query' folders 1
+    Send-FileKey 0x1b
+    Wait-FilePanel '09-cleared' blank-folders
+    Send-FileKey 0x1b
+    Wait-FilePanel '09-unfiltered' blank
+    Send-FileKey 0x1b
+    Wait-FilePanel '09-released' browse
     Stop-FileInstance
     if ([WindowProbe]::Busy()) { throw 'Resident not released' }
     $hash = (Get-FileHash -LiteralPath $snapshot).Hash
     Start-FileInstance '10'
     Send-FileKey 9
-    Wait-FilePanel '10-tab' empty
+    Wait-FilePanel '10-tab' blank
     Send-FileKey 0x56
     Wait-FilePanel '11-restored' files 2 -Save
     Confirm-FileSnapshot 3
@@ -425,4 +485,4 @@ try {
     Test-FilePreview
 } finally { Stop-FileInstance }
 if ([WindowProbe]::Busy()) { throw 'Resident not released on exit' }
-Write-Host 'Verified isolated file mode, live changes, folder restriction, restart, preview, independent preference and exit.'
+Write-Host 'Verified isolated blank searches, live changes, clearing and scope, restart, single and double rows, preview, preferences and exit.'

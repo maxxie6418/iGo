@@ -95,7 +95,7 @@ impl Handle {
         })
     }
 
-    fn check_status(&self) -> Result<()> {
+    fn status_code(&self) -> Result<u32> {
         let mut code = 0u32;
         let mut size = size_of::<u32>() as u32;
         // SAFETY: HEADERS_AVAILABLE has fired; numeric query writes a DWORD.
@@ -109,7 +109,25 @@ impl Handle {
                 null_mut(),
             )
         })?;
-        status(code)
+        Ok(code)
+    }
+
+    fn location(&self) -> Result<String> {
+        let mut data = vec![0u16; 16 * 1024];
+        let mut size = (data.len() * 2) as u32;
+        // SAFETY: WinHTTP writes at most the supplied byte count, returning
+        // the header length in bytes without the trailing NUL.
+        checked(unsafe {
+            WinHttpQueryHeaders(
+                self.0,
+                WINHTTP_QUERY_LOCATION,
+                null(),
+                data.as_mut_ptr().cast(),
+                &mut size,
+                null_mut(),
+            )
+        })?;
+        String::from_utf16(&data[..size as usize / 2]).map_err(|_| REDIRECT)
     }
 }
 
@@ -271,6 +289,97 @@ pub(in crate::platform) fn release_feed() -> Result<Vec<u8>> {
     collect(&addr, Request::ReleaseFeed, &AtomicBool::new(false))
 }
 
+// Only a credential-free release asset GET may follow a single signed CDN link.
+// Keep this separate from parsing configurable model and translation endpoints.
+fn asset_redirect(url: &str) -> Result<Endpoint> {
+    let (host, path) = url
+        .strip_prefix("https://")
+        .and_then(|s| s.split_once('/'))
+        .ok_or(REDIRECT)?;
+    if !matches!(
+        host,
+        "release-assets.githubusercontent.com"
+            | "objects.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+    ) || path.is_empty()
+        || url.len() > 16 * 1024
+        || path.contains(['#', '\\'])
+        || !path.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(REDIRECT);
+    }
+    Ok(Endpoint {
+        secure: true,
+        local: false,
+        host: host.into(),
+        port: 443,
+        path: format!("/{path}"),
+    })
+}
+
+pub(in crate::platform) fn release_asset(
+    tag: &str,
+    name: &str,
+    limit: usize,
+    cancel: &AtomicBool,
+    consume: impl FnMut(&[u8]) -> Result<bool>,
+) -> Result<()> {
+    let addr = Endpoint::parse(&format!(
+        "https://github.com/maxxie6418/iGo/releases/download/{tag}/{name}"
+    ))?;
+    fetch_asset(&addr, limit, cancel, consume)
+}
+
+fn fetch_asset(
+    addr: &Endpoint,
+    limit: usize,
+    cancel: &AtomicBool,
+    mut consume: impl FnMut(&[u8]) -> Result<bool>,
+) -> Result<()> {
+    let mut location = None;
+    request_bytes(
+        addr,
+        Request::Asset {
+            limit,
+            redirect: Some(&mut location),
+        },
+        cancel,
+        &mut consume,
+    )?;
+    if let Some(url) = location {
+        request_bytes(
+            &asset_redirect(&url)?,
+            Request::Asset {
+                limit,
+                redirect: None,
+            },
+            cancel,
+            consume,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "live GitHub CDN smoke test with a small public checksum file"]
+fn live_github_release_asset_redirect() {
+    let addr = Endpoint::parse(
+        "https://github.com/cli/cli/releases/download/v2.74.0/gh_2.74.0_checksums.txt",
+    )
+    .unwrap();
+    let mut data = Vec::new();
+    fetch_asset(&addr, 8192, &AtomicBool::new(false), |chunk| {
+        data.extend_from_slice(chunk);
+        Ok(false)
+    })
+    .unwrap();
+    assert!(
+        std::str::from_utf8(&data)
+            .unwrap()
+            .contains("gh_2.74.0_windows_amd64.zip")
+    );
+}
+
 enum Request<'a> {
     Post {
         mime: &'a str,
@@ -278,13 +387,42 @@ enum Request<'a> {
         body: Vec<u8>,
     },
     ReleaseFeed,
+    Asset {
+        limit: usize,
+        redirect: Option<&'a mut Option<String>>,
+    },
 }
 
 impl Request<'_> {
-    fn parts(self, addr: &Endpoint) -> (String, Option<Vec<u8>>, u64) {
+    fn limit(&self) -> usize {
         match self {
-            Self::Post { mime, key, body } => (headers(addr, mime, key), Some(body), 180),
+            Self::Asset { limit, .. } => *limit,
+            _ => MAX_BYTES,
+        }
+    }
+
+    fn redirect(&mut self, status: u32, location: String) -> Result<()> {
+        if let Self::Asset {
+            redirect: Some(target),
+            ..
+        } = self
+            && matches!(status, 301 | 302 | 303 | 307 | 308)
+            && !location.is_empty()
+        {
+            **target = Some(location);
+            Ok(())
+        } else {
+            Err(REDIRECT)
+        }
+    }
+
+    fn parts(&mut self, addr: &Endpoint) -> (String, Option<Vec<u8>>, u64) {
+        match self {
+            Self::Post { mime, key, body } => {
+                (headers(addr, mime, key), Some(std::mem::take(body)), 180)
+            }
             Self::ReleaseFeed => ("Accept: application/atom+xml\r\n".into(), None, 15),
+            Self::Asset { .. } => ("Accept: application/octet-stream\r\n".into(), None, 900),
         }
     }
 }
@@ -344,12 +482,12 @@ fn headers(addr: &Endpoint, mime: &str, key: &str) -> String {
 #[cfg(windows)]
 fn request_bytes(
     addr: &Endpoint,
-    request: Request<'_>,
+    mut kind: Request<'_>,
     cancel: &AtomicBool,
     mut consume: impl FnMut(&[u8]) -> Result<bool>,
 ) -> Result<()> {
     active(cancel)?;
-    let (headers, body, timeout) = request.parts(addr);
+    let (headers, body, timeout) = kind.parts(addr);
     let deadline = Instant::now() + Duration::from_secs(timeout);
     let verb = if body.is_some() {
         windows_sys::w!("POST")
@@ -455,7 +593,19 @@ fn request_bytes(
     wait(&rx, cancel, deadline)?;
     checked(unsafe { WinHttpReceiveResponse(request.0, null_mut()) })?;
     wait(&rx, cancel, deadline)?;
-    request.check_status()?;
+    let code = request.status_code()?;
+    if (300..400).contains(&code)
+        && matches!(
+            kind,
+            Request::Asset {
+                redirect: Some(_),
+                ..
+            }
+        )
+    {
+        return kind.redirect(code, request.location()?);
+    }
+    status(code)?;
 
     let mut total = 0;
     loop {
@@ -482,7 +632,7 @@ fn request_bytes(
             break;
         }
         total += n;
-        if n > CHUNK || total > MAX_BYTES {
+        if n > CHUNK || total > kind.limit() {
             return Err("服务响应过长，已停止接收");
         }
         let bytes = unsafe { &*buffers.read.get() };
@@ -491,6 +641,30 @@ fn request_bytes(
         }
     }
     active(cancel)
+}
+
+#[test]
+fn asset_redirects_are_limited_to_github_https_and_one_hop() {
+    let url = "https://release-assets.githubusercontent.com/github-production-release-asset/1/x?sig=a%2Fb";
+    assert!(asset_redirect(url).unwrap().path.ends_with("?sig=a%2Fb"));
+    for invalid in [
+        "http://release-assets.githubusercontent.com/a",
+        "https://objects.githubusercontent.com.example.org/a",
+        "https://release-assets.githubusercontent.com@localhost/a",
+        "https://release-assets.githubusercontent.com/a\r\nOther: value",
+        "https://127.0.0.1/a",
+    ] {
+        assert!(asset_redirect(invalid).is_err());
+    }
+    assert!(Request::ReleaseFeed.redirect(302, url.into()).is_err());
+    assert!(
+        Request::Asset {
+            limit: 10,
+            redirect: None
+        }
+        .redirect(302, url.into())
+        .is_err()
+    );
 }
 
 #[test]

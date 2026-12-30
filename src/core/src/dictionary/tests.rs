@@ -83,7 +83,12 @@ fn dictionary_reads_and_rejects_damaged_records() -> io::Result<()> {
     let mut file = File::create_new(&path)?;
     let mut bytes = b"ISPDIC01".to_vec();
     let rows = [
+        ("c银行", "銀行\t银行\tyin2 hang2\tbank"),
         ("c门", "門\t门\tmen2\tdoor/gate/CL:扇[shan4]"),
+        (
+            "ebank",
+            "bank\tbæŋk\tfinancial institution\\nriver side\tn. 银行, 堤, 岸\\nvi. 倾斜\t\t\t\t\t0\t1\ts:banks/i:banking\t\t",
+        ),
         (
             "eplay",
             "play\tplei\tv. to act\tn. 戏剧, 比赛\\nvi. 玩耍\t\t\t\t\t0\t1\tp:played/i:playing\t\t",
@@ -110,6 +115,37 @@ fn dictionary_reads_and_rejects_damaged_records() -> io::Result<()> {
     file.write_all(&bytes)?;
     drop(file);
     let dictionary = Dictionary::open(&path)?;
+    let bank = dictionary.lookup("银行")?.unwrap();
+    assert_eq!(
+        bank.links,
+        [LinkedSense {
+            label: "名词",
+            english: "bank".into(),
+            chinese: "银行".into()
+        }]
+    );
+    assert_eq!(bank.forms, [("复数".into(), "banks".into())]);
+    assert!(bank.notes.iter().any(|(_, v)| v.contains("closes at five")));
+    assert!(!bank.notes.iter().any(|(_, v)| v.contains("河岸")));
+    let reverse = dictionary.lookup_reverse("bank", false, "银行")?.unwrap();
+    assert_eq!(reverse.primary, "银行");
+    assert!(
+        reverse
+            .notes
+            .iter()
+            .any(|(_, v)| v.contains("central bank"))
+    );
+    assert!(
+        reverse
+            .notes
+            .iter()
+            .all(|(_, v)| !v.contains("河岸") && !v.contains("血库"))
+    );
+    assert!(
+        dictionary.lookup("bank")?.unwrap().senses[0]
+            .text
+            .contains("岸")
+    );
     let zh = dictionary.lookup("门")?.unwrap();
     assert_eq!(zh.primary, "door");
     assert_eq!(zh.senses.len(), 2);
@@ -124,7 +160,8 @@ fn dictionary_reads_and_rejects_damaged_records() -> io::Result<()> {
     assert!(dictionary.lookup_from("play", true)?.is_none());
     assert!(dictionary.lookup("unlisted")?.is_none());
     drop(dictionary);
-    for pos in [0, 11, 15, 19, 20, 25, 30] {
+    let offset = 20 + 1 + rows[0].0.len();
+    for pos in [0, 11, 15, 19, 20, offset + 3, offset + 5] {
         let mut damaged = bytes.clone();
         damaged[pos] = 255;
         std::fs::write(&path, &damaged)?;
@@ -141,7 +178,26 @@ fn bilingual_examples_and_phrases() {
     let mut count = 0;
     for row in include_str!("phrases.tsv").lines() {
         let fields: Vec<_> = row.split('\t').collect();
-        assert_eq!(fields.len(), 4);
+        assert!(matches!(fields.len(), 4 | 5));
+        if let Some(other) = fields.get(4) {
+            assert!(matches!(fields[0], "例句" | "搭配"));
+            let opposite = normalize(other);
+            let seed = Entry {
+                chinese: !other.is_ascii(),
+                ..Default::default()
+            };
+            let result = supplement(&opposite, b"ec", Some(seed)).unwrap();
+            let (a, b) = if result.chinese {
+                (fields[3], fields[2])
+            } else {
+                (fields[2], fields[3])
+            };
+            assert!(
+                result
+                    .notes
+                    .contains(&(fields[0].into(), format!("{a} · {b}")))
+            );
+        }
         if fields[0] == "短语" {
             count += 1;
         }
@@ -155,6 +211,7 @@ fn bilingual_examples_and_phrases() {
             assert!(supplement(&word, &[if source == b'e' { b'c' } else { b'e' }], None).is_none());
         }
     }
+    assert!(supplement("河岸", b"c", None).is_none());
     assert_eq!(count, 44);
     let light = supplement("light", b"e", None).unwrap();
     assert!(light.notes.iter().any(|n| n.0 == "搭配"));

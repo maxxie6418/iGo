@@ -135,27 +135,28 @@ public sealed class LanguageProbe : IDisposable {
     }
     public static bool Match(Process p,IntPtr w,int dpi,string stage) {
         bool Light(int x,int y) => Pixel(p,w,dpi,x,y)==0xfff5e7;
-        bool Underline(int x) => Pixel(p,w,dpi,x,90)==0xc27119;
-        bool Hover(int x,int y) => Pixel(p,w,dpi,x,y)==0xf5f3f1;
+        bool Underline(int x) => Pixel(p,w,dpi,x,90)==0xc46b08;
+        bool Hover(int x,int y) => Pixel(p,w,dpi,x,y)==0xf2ede8;
         // Chat's model label and selected mode. An enter is allowed only if
         // that form also has the enabled blue send button in the header.
         bool chat = Hover(94,70) && Pixel(p,w,dpi,538,73)==0xffffff
             && Hover(565,73);
         switch(stage) {
-            case "settings": return Light(109,121) && Pixel(p,w,dpi,131,121)==0xfaf9f8;
-            // This profile disables files. Verify the empty fifth slot and
-            // the inactive translation/chat/note slots on return to apps.
-            case "apps": return Pixel(p,w,dpi,457,73)==0xffffff && Pixel(p,w,dpi,484,73)==0xffffff
+            case "settings": return Light(109,121) && Pixel(p,w,dpi,131,121)==0xffffff;
+            // Files are disabled in the fixture. Chat is closed by default.
+            case "apps": return Pixel(p,w,dpi,511,73)==0xffffff && Hover(538,73) && Hover(565,73);
+            case "note": return Hover(511,73) && Hover(538,73) && Pixel(p,w,dpi,565,73)==0xffffff;
+            case "apps-chat": return Pixel(p,w,dpi,484,73)==0xffffff
                 && Hover(511,73) && Hover(538,73) && Hover(565,73);
-            case "note": return Hover(484,73) && Hover(538,73) && Pixel(p,w,dpi,565,73)==0xffffff;
+            case "note-chat": return Hover(484,73) && Hover(538,73) && Pixel(p,w,dpi,565,73)==0xffffff;
             case "local-empty":
             case "local": return Underline(30);
             case "missing": return Underline(30) && Light(421,116) && Light(497,116);
             case "cloud": return Underline(74);
             case "detail": return Underline(118);
             case "run": return (Underline(74) || Underline(118)) && Light(518,116) && Light(596,116);
-            case "send": return chat && Pixel(p,w,dpi,605,21)==0xe68b22;
-            case "chat": return chat && Hover(605,21);
+            case "send": return chat && Pixel(p,w,dpi,574,21)==0xe48221;
+            case "chat": return chat && Hover(574,21);
             default: throw new ArgumentException("Unknown stage");
         }
     }
@@ -192,7 +193,7 @@ public sealed class LanguageProbe : IDisposable {
         // A partial response has copy then retry. A pre-token failure
         // should expose just retry in the first slot. Never click copy.
         for (int y = height*96/dpi-32; y>=126; y--) {
-            if (Pixel(p,w,dpi,21,y) != 0xe68b22 || Pixel(p,w,dpi,21,y-15) != 0xe68b22) continue;
+            if (Pixel(p,w,dpi,21,y) != 0xe48221 || Pixel(p,w,dpi,21,y-15) != 0xe48221) continue;
             int actionY = y+17;
             bool Label(int start, int end) {
                 for (int x=start; x<=end; x+=2) {

@@ -3,6 +3,7 @@ mod commands;
 mod file_search;
 mod folders;
 mod icons;
+mod intent;
 mod jobs;
 mod language;
 mod modes;
@@ -18,7 +19,13 @@ mod results;
 mod services;
 mod settings_detail;
 mod shortcuts;
+mod update;
 mod visibility;
+mod workspace;
+
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use update::Message as UpdateMessage;
 
 use crate::{
     App, Palette,
@@ -31,6 +38,9 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 const RECENT_LIMIT: usize = 6;
+// Product availability is independent of saved mode and service preferences.
+// Keep both preferences intact for a future release. AI translation stays available.
+const CHAT_AVAILABLE: bool = false;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Home,
@@ -47,6 +57,8 @@ enum Page {
 pub struct Controller(Rc<RefCell<State>>);
 struct State {
     prefs: Preferences,
+    chat_available: bool,
+    temporary_apps: bool,
     panel: crate::storage::Panel,
     v2: crate::storage::Interaction,
     store: Store,
@@ -59,23 +71,28 @@ struct State {
     jobs: Jobs,
     icons: icons::Icons,
     files: file_search::Search,
+    intent: intent::Intent,
     folders: crate::storage::FolderBook,
     media: crate::platform::media::Controller,
     language: language::Language,
     page: Page,
     previous: Option<navigation::ReturnTo>,
+    tool_origin: Option<navigation::ReturnTo>,
     lost_selection: bool,
     add_origin: Option<navigation::ReturnTo>,
     // A drag is local to the current appearance, even across DPI changes.
     placement: Option<((f32, f32), window::DisplayAnchor)>,
     quick_restore: bool,
-    update: options::UpdateCheck,
+    update: update::Update,
     writes: persistence::Writes,
     category: i32,
     detail: Option<settings_detail::Draft>,
     menu_target: String,
     menu_ops: Vec<&'static str>,
     drag: Option<window::Grip>,
+    dragging_file: bool,
+    index_timer: Timer,
+    workspace: workspace::Workspace,
     timer: Timer,
     visibility: visibility::Visibility,
     problem: String,
@@ -83,7 +100,7 @@ struct State {
     refreshing: bool,
     executing: bool,
     auto_hide: bool,
-    backspace_return: bool,
+    choosing_result: bool,
     first: bool,
 }
 
@@ -126,7 +143,7 @@ pub fn install(
         resident.restore_icons(ui, v2.show_dock, v2.show_menu_bar, &mut warning);
         resident
     };
-    let mut panel = match store.load_panel() {
+    let panel = match store.load_panel() {
         Ok((panel, notice)) => {
             warning.push_str(&notice);
             panel
@@ -136,15 +153,6 @@ pub fn install(
             Default::default()
         }
     };
-    if !panel.apps
-        && !panel.note
-        && !(panel.files && prefs.files.enabled)
-        && !(panel.translation && prefs.tools.translate())
-        && !(panel.chat && prefs.tools.chat)
-    {
-        panel.apps = true;
-        warning.push_str(" 没有可用功能，已临时启用应用搜索");
-    }
     if preview.is_err() {
         warning.push_str(" 预览设置不可用，已关闭预览");
     }
@@ -153,8 +161,10 @@ pub fn install(
     }
     ui.global::<crate::Preview>()
         .set_enabled(preview.unwrap_or(false));
-    let state = Rc::new(RefCell::new(State {
+    let mut state = State {
         prefs,
+        chat_available: CHAT_AVAILABLE,
+        temporary_apps: false,
         panel,
         v2,
         store: store.clone(),
@@ -176,11 +186,13 @@ pub fn install(
         jobs: Jobs::new(ui, store),
         icons: icons::Icons::new(ui),
         files: file_search::Search::default(),
+        intent: Default::default(),
         folders,
         media: Default::default(),
         language: Default::default(),
         page: Page::Home,
         previous: None,
+        tool_origin: None,
         lost_selection: false,
         add_origin: None,
         placement: None,
@@ -192,16 +204,28 @@ pub fn install(
         menu_target: String::new(),
         menu_ops: vec![],
         drag: None,
+        dragging_file: false,
         timer: Timer::default(),
+        index_timer: Timer::default(),
+        workspace: Default::default(),
         visibility: Default::default(),
         problem: warning.trim().to_owned(),
         directory_problem: String::new(),
         refreshing: false,
         executing: false,
         auto_hide: false,
-        backspace_return: false,
+        choosing_result: false,
         first: true,
-    }));
+    };
+    // Apply the same availability rules at launch and during mode changes.
+    // Legacy profiles may have left only chat enabled.
+    if state.mode_pages().next().is_none() {
+        state.panel.apps = true;
+        state.temporary_apps = true;
+        state.problem.push_str(" 没有可用功能，已临时启用应用搜索");
+    }
+    let state = Rc::new(RefCell::new(state));
+    state.borrow_mut().workspace.owner = Rc::downgrade(&state);
     let (app, s) = (ui.as_weak(), Rc::downgrade(&state));
     ui.on_command(move |name| {
         if let (Some(ui), Some(rc)) = (app.upgrade(), s.upgrade())
@@ -229,6 +253,72 @@ pub fn install(
             && let Ok(mut state) = rc.try_borrow_mut()
         {
             state.action(&ui, &action, &value);
+        }
+    });
+    let input = active();
+    ui.on_hover_result(move |index| {
+        if let Some((ui, rc)) = input()
+            && let Ok(mut state) = rc.try_borrow_mut()
+        {
+            state.hover_result(&ui, index);
+        }
+    });
+    let input = active();
+    ui.on_drag_file(move |index| {
+        use crate::platform::{drag, files::Checks};
+        use slint::Model;
+        let Some((ui, rc)) = input() else { return };
+        // Windows runs a nested event loop during the drag. Never carry a
+        // RefCell borrow or an index into a possibly refreshed list across it.
+        let (item, roots) = {
+            let Ok(mut state) = rc.try_borrow_mut() else {
+                return;
+            };
+            if !ui.get_file_mode()
+                || state.dragging_file
+                || ui.get_composing()
+                || !ui.get_menu().is_empty()
+            {
+                return;
+            }
+            let Some(row) = ui.get_rows().row_data(index as usize) else {
+                return;
+            };
+            let Some(item) = state.files.select(index) else {
+                return;
+            };
+            if item.hit.path.to_str() != Some(row.id.as_str())
+                || item.identity.stamp() != row.file_stamp.as_str()
+            {
+                return;
+            }
+            ui.set_keyboard_selection(false);
+            ui.set_selected(index);
+            state.sync_preview(&ui);
+            state.cancel_blur();
+            state.dragging_file = true;
+            (item, state.files.roots.clone())
+        };
+        let result = Checks::new(&roots).with_verified_path(
+            &item.hit.path,
+            item.hit.is_dir,
+            item.identity,
+            |path| drag::start(&ui, path),
+        );
+        let result = result.unwrap_or_else(|| Err("项目已变化，请重新搜索".into()));
+        // AppKit completes asynchronously. On Windows the Shell has already
+        // consumed the mouse release on return from SHDoDragDrop.
+        if cfg!(windows) || result.is_err() {
+            let _ = ui.as_weak().upgrade_in_event_loop(|ui| {
+                ui.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerExited);
+                ui.invoke_command("file-drag-end".into());
+            });
+        }
+        if let Err(message) = result
+            && let Ok(state) = rc.try_borrow()
+        {
+            state.toast(&ui, &message);
         }
     });
     let input = active();
@@ -275,6 +365,7 @@ pub fn install(
             && ui.get_chatting()
             && op == "copy"
             && let Ok(state) = rc.try_borrow()
+            && state.enabled(Page::Chat)
         {
             state.copy_value(&ui, &value);
         }
@@ -296,6 +387,7 @@ pub fn install(
         }
     });
     ui.set_reduced(window::reduced_motion());
+    ui.global::<Palette>().set_reduced(ui.get_reduced());
     state.borrow().bind_layout(ui);
     ui.window().on_close_requested(|| {
         let _ = slint::quit_event_loop();
@@ -305,6 +397,19 @@ pub fn install(
     Controller(state)
 }
 impl Controller {
+    /// Only the isolated interaction suite opts back in to exercise the dormant
+    /// conversation implementation after verifying the shipped, closed state.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn fixture_enable_chat(&self, ui: &App) {
+        let mut state = self.0.borrow_mut();
+        assert!(state.panel.chat && state.prefs.tools.chat);
+        assert_eq!(state.v2.prefixes[3], "!");
+        state.v2.prefixes[3] = crate::storage::Interaction::default().prefixes[3].clone();
+        state.chat_available = true;
+        state.render(ui, false);
+    }
+
     #[cfg(test)]
     #[allow(dead_code)]
     pub fn fixture_home(&self, ui: &App) {
@@ -357,12 +462,14 @@ impl Controller {
             drop(state);
             return self.open(ui);
         }
+        state.schedule_index(ui, 20);
         state.refresh(true);
         state.restore_desk(ui);
         Ok(())
     }
     pub fn open(&self, ui: &App) -> Result<(), String> {
         let mut state = self.0.borrow_mut();
+        state.schedule_index(ui, 1);
         state.refresh(true);
         ui.show().map_err(|e| format!("无法显示窗口 {e}"))?;
         state.show(ui);
@@ -385,9 +492,11 @@ impl Controller {
 
     pub fn shutdown(&self) {
         let mut s = self.0.borrow_mut();
+        s.update.cancel();
         s.flush_note_on_exit();
         s.drag = None;
         s.icons.clear();
+        s.index_timer.stop();
         s.files.stop();
         s.language.cancel();
         s.media = Default::default();
@@ -435,7 +544,13 @@ impl State {
         );
     }
     fn receive(&mut self, ui: &App) {
+        let mut settings_changed = false;
+        let start = std::time::Instant::now();
         while let Ok(msg) = self.jobs.events.try_recv() {
+            settings_changed |= matches!(
+                &msg,
+                Event::Directory(_) | Event::Release(_) | Event::Saved { .. }
+            );
             match msg {
                 Event::Initial(items) => {
                     self.apps = items;
@@ -469,12 +584,7 @@ impl State {
                 } => self.completed(ui, entry, locate, result),
                 Event::Files(update) => self.show_files(ui, update),
                 Event::Language(update) => self.language_update(ui, update),
-                Event::Release(result) => {
-                    self.update = options::UpdateCheck::Done(result);
-                    if self.page == Page::Settings {
-                        self.settings_rows(ui);
-                    }
-                }
+                Event::Release(result) => self.receive_update(ui, result),
                 Event::OpenFolder(id, result) => {
                     let retry =
                         result.is_err() && self.auto_hide && self.folders.path(&id).is_some();
@@ -494,9 +604,19 @@ impl State {
                     self.toast(ui, &text);
                 }
             }
+            // Leave time for input and paint between bursts of worker results.
+            if start.elapsed() >= Duration::from_millis(4) {
+                self.jobs.continue_receiving();
+                break;
+            }
+        }
+        if settings_changed {
+            self.sync_async_settings(ui);
         }
     }
     fn file_completed(&mut self, ui: &App, result: Result<(), String>) {
+        self.files.record_completion(result.is_ok());
+        self.intent.complete(result.is_ok());
         self.finish_execution(ui);
         if ui.window().is_visible() {
             match result {
@@ -513,6 +633,7 @@ impl State {
         locate: bool,
         result: Result<(), String>,
     ) {
+        self.intent.complete(result.is_ok());
         self.finish_execution(ui);
         match result {
             Ok(()) => {
@@ -545,8 +666,10 @@ impl State {
             self.suspend_page(ui);
             self.category = 0;
         } else {
+            self.tool_origin = None;
             self.leave_mode(ui);
         }
+        self.choosing_result = false;
         ui.set_connection("".into());
         ui.set_editing(false);
         let page = if self.enabled(page) {
@@ -588,6 +711,16 @@ impl State {
         if self.close_preview(ui) {
             return;
         }
+        if self.choosing_result {
+            self.choosing_result = false;
+            ui.invoke_activate();
+            return;
+        }
+        if self.page == Page::Files && self.files.clear_scope() {
+            self.render(ui, false);
+            ui.invoke_activate();
+            return;
+        }
         if let Some(previous) = self.previous.take() {
             self.restore_page(ui, previous);
         } else if self.page == Page::AddFavorite {
@@ -600,25 +733,24 @@ impl State {
                     && ui.global::<crate::Translation>().get_status() == "ready"))
         {
             self.prepare_translation(ui, false);
+        } else if matches!(self.page, Page::Translation | Page::Note) && self.tool_origin.is_some()
+        {
+            self.return_from_tool(ui);
         } else if !self.panel.apps && self.page != Page::Settings {
-            if self.page != Page::Note && !ui.get_query().is_empty() {
-                self.command(ui, "clear");
-            } else if self.page == self.first_page() {
+            if self.page == self.first_page() {
                 self.hide(ui);
             } else {
-                self.change(ui, self.first_page());
+                self.switch(ui, self.first_page());
             }
-        } else if self.page == Page::Note {
-            self.change(ui, Page::Home);
         } else if self.page == Page::Chat {
             self.stash_draft(ui);
             self.change(ui, Page::Home)
-        } else if matches!(self.page, Page::Files | Page::Translation) {
+        } else if matches!(self.page, Page::Files | Page::Translation | Page::Note) {
             self.switch(ui, Page::Home);
         } else if ui.get_home() && ui.get_editing() && ui.get_media().active {
             ui.set_editing(false);
         } else if self.page == Page::Home && !ui.get_query().is_empty() {
-            self.command(ui, "clear");
+            self.hide(ui);
         } else if matches!(self.page, Page::All | Page::Favorites) {
             self.return_to_apps(ui)
         } else if !ui.get_home() {

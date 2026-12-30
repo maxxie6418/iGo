@@ -1,6 +1,5 @@
 import { Palette, Metrics } from "shared.slint";
 import { NoteBar } from "tools.slint";
-import { PathTip } from "entries.slint";
 
 component PaperButton inherits Rectangle {
     in property <image> icon;
@@ -14,7 +13,6 @@ component PaperButton inherits Rectangle {
     private property <color> ink: selected ? Palette.paper-accent : hit.has-hover ? Palette.paper-text : Palette.paper-muted;
     Image { width: 15px; height: 15px; source: root.icon; colorize: root.ink; }
     hit := TouchArea { mouse-cursor: pointer; clicked => {root.click();}
-        Tooltip { PathTip {value: root.label;} }
     }
 }
 

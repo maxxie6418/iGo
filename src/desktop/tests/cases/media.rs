@@ -8,7 +8,7 @@ pub(super) fn verify(_ui: &App, _ctl: &presentation::Controller) {
     let events = Rc::new(RefCell::new(Vec::new()));
     let recorded = events.clone();
     ui.on_command(move |name| {
-        if name.starts_with("media-") {
+        if name.starts_with("media-") || matches!(name.as_str(), "web" | "translation") {
             recorded.borrow_mut().push(name.to_string());
         }
     });
@@ -69,6 +69,32 @@ pub(super) fn verify(_ui: &App, _ctl: &presentation::Controller) {
     click_at(&ui, 153., 30.);
     assert!(ui.get_editing());
     click(553., "");
+    click(613., "pause");
+    // 输入后两侧操作互斥。媒体仍在播放，但不再占用空间或响应旧热区。
+    ui.set_translation_enabled(true);
+    ui.set_query("wx".into());
+    ui.set_blank(false);
+    ui.set_home(false);
+    assert!(!ui.get_media_visible() && ui.get_translate_visible() && ui.get_web_visible());
+    slint::platform::update_timers_and_animations();
+    for (x, command) in [(552., "translation"), (613., "web")] {
+        events.borrow_mut().clear();
+        click_at(&ui, x, 30.);
+        assert_eq!(*events.borrow(), [command]);
+        assert_eq!(ui.get_query(), "wx");
+    }
+    ui.set_translating(true);
+    assert!(!ui.get_translate_visible() && ui.get_web_visible());
+    ui.set_translating(false);
+    ui.set_translation_enabled(false);
+    assert!(!ui.get_translate_visible() && ui.get_web_visible());
+    ui.set_noting(true);
+    assert!(!ui.get_web_visible() && !ui.get_media_visible());
+    ui.set_noting(false);
+    ui.set_blank(true);
+    ui.set_query("".into());
+    ui.set_home(true);
+    assert!(ui.get_media_visible() && !ui.get_translate_visible() && !ui.get_web_visible());
     click(613., "pause");
     track.can_play = false;
     ui.set_media(track);

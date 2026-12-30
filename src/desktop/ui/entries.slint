@@ -1,26 +1,11 @@
 import { Palette, Metrics, IconButton, PanelScroll as ScrollView } from "shared.slint";
 import { FileGlyph } from "preview.slint";
 export struct Entry {
-    id: string, label: string, icon: image, favorite: bool, missing: bool,
+    id: string, label: string, calculation: bool, icon: image, favorite: bool, missing: bool,
     hint: string, compact-hint: string, location: string, slot: int, file: bool, folder: bool, file-stamp: string, file-badge: string, file-date: string,
-    before-match: string, match-text: string, after-match: string,
+    before-match: string, match-text: string, after-match: string, extension: string, can-open: bool,
     hint-prefix: string, hint-match: string, hint-suffix: string,
     compact-prefix: string, compact-match: string, compact-suffix: string,
-}
-
-// Keep the passive hover preview bounded. F2 exposes the entire value even
-// for paths too long to fit inside the current window.
-export component PathTip inherits Rectangle {
-    in property <string> value;
-    width: min(482px, natural.preferred-width + 22px);
-    height: min(116px, content.preferred-height + 12px);
-    border-radius: 6px; background: Palette.tooltip;
-    natural := Text { visible: false; text: root.value; font-size: 12px; }
-    content := Text {
-        x: 10px; y: 6px; width: parent.width - 20px; height: parent.height - 12px;
-        text: root.value; color: Palette.on-primary; font-size: 12px;
-        wrap: char-wrap; overflow: elide;
-    }
 }
 
 export component EntryTip inherits Rectangle {
@@ -69,46 +54,57 @@ export component Caption inherits Rectangle {
     in property <string> link;
     callback clicked();
     height: 24px;
-    Image { x: 0; source: root.art; width: 16px; height: 16px; colorize: Palette.muted; }
-    Text { x: 22px; text: root.label; color: Palette.muted; font-size: 13px; font-weight: 500; }
+    Image { x: 0; source: root.art; width: 14px; height: 14px; colorize: Palette.muted; }
+    Text { x: 21px; text: root.label; color: Palette.muted; font-size: 12px; font-weight: 600; }
     if root.link != "" : Rectangle {
         x: parent.width - 66px; width: 72px; height: parent.height;
-        background: hit.has-hover ? Palette.hover : transparent; border-radius: 5px;
+        background: hit.has-hover ? Palette.wash : transparent; border-radius: 6px;
         Text {
             x: 0; width: parent.width - 6px; horizontal-alignment: right;
-            text: root.link; color: hit.has-hover ? Palette.accent : Palette.muted; font-size: 13px;
+            text: root.link; color: hit.has-hover ? Palette.ink : Palette.faint; font-size: 12px;
         }
         hit := TouchArea { mouse-cursor: pointer; clicked => {root.clicked();} }
     }
 }
 
-// Keep arbitrary paths as plain text. Each run elides within the remaining space.
+// Keep paths as plain text. Reserve the extension and matched characters
+// first, then share the remaining width between the unmatched runs.
 component ResultLine inherits Rectangle {
     in property <string> value;
     in property <string> prefix;
     in property <string> matched;
     in property <string> suffix;
+    in property <string> extension;
     in property <length> size;
     in property <int> weight: 400;
     in property <color> tint;
     in property <bool> centered;
-    if root.matched == "" || root.centered : Text {
+    private property <bool> runs: !root.centered && (root.matched != "" || root.extension != "");
+    if !root.runs : Text {
         width: parent.width; height: parent.height;
         text: root.value; color: root.tint; font-size: root.size; font-weight: root.weight;
         overflow: elide; vertical-alignment: center; horizontal-alignment: root.centered ? center : left;
     }
-    if root.matched != "" && !root.centered : Rectangle {
+    if root.runs : Rectangle {
+        private property <length> available: max(0px, self.width - ext.width);
+        private property <length> remainder: max(0px, self.available - mark.width);
         before := Text {
-            x: 0; width: root.prefix == "" ? 0px : min(parent.width, self.preferred-width);
+            x: 0; width: root.prefix == "" ? 0px :
+                min(self.preferred-width, parent.remainder - min(parent.remainder * 0.4, after.preferred-width));
             text: root.prefix; color: root.tint; font-size: root.size; font-weight: root.weight; overflow: elide;
         }
         mark := Text {
-            x: before.width; width: min(parent.width - self.x, self.preferred-width);
-            text: root.matched; color: Palette.accent; font-size: root.size; font-weight: 650; overflow: elide;
+            x: before.width; width: root.matched == "" ? 0px : min(parent.available, self.preferred-width);
+            text: root.matched; color: Palette.accent; font-size: root.size; font-weight: 600; overflow: elide;
         }
-        Text {
-            x: mark.x + mark.width; width: parent.width - self.x;
+        after := Text {
+            x: mark.x + mark.width; width: min(self.preferred-width, max(0px, parent.remainder - before.width));
             text: root.suffix; color: root.tint; font-size: root.size; font-weight: root.weight; overflow: elide;
+        }
+        ext := Text {
+            x: after.x + after.width;
+            width: root.extension == "" ? 0px : min(self.preferred-width, parent.width * 0.4);
+            text: root.extension; color: root.tint; font-size: root.size; font-weight: root.weight; overflow: elide;
         }
     }
 }
@@ -117,23 +113,41 @@ component ResultLine inherits Rectangle {
 export component Choice inherits Rectangle {
     in property <Entry> entry;
     in property <bool> tile;
+    in property <bool> compact;
+    in property <bool> hints;
+    in property <bool> paint-selection: true;
     in property <bool> sortable;
     in property <length> parent-width;
     private property <bool> moved-tile;
     private property <int> drag-delta: root.sortable && hit.pressed ?
         Math.round((hit.mouse-x - hit.pressed-x) / (self.width + Metrics.tile-gap)) : 0;
-    border-width: root.drag-delta == 0 ? 0px : 1px;
-    border-color: Palette.ring;
+    private property <bool> paint-active: root.selected && root.paint-selection;
+    border-width: root.drag-delta != 0 || root.paint-active ? 1px : 0px;
+    border-color: root.drag-delta != 0 ? Palette.ring : Palette.selection-edge;
     in property <bool> previewing;
     in property <bool> adding;
     in property <bool> selected;
     in property <int> number;
     callback action(string,string);
+    callback hover(length, length);
+    callback drag-out();
+    callback context-at(length,length);
     property <string> pressed-id;
     private property <string> pressed-stamp;
     private property <bool> adding-at-press;
     private property <bool> preview-at-press;
     private property <bool> repeat-target;
+    private property <bool> dragged-file;
+    private property <bool> held;
+    function track-pointer(e: PointerEvent, x: length, y: length) {
+        if e.kind == PointerEventKind.down { root.held = true; }
+        if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel { root.held = false; }
+        // has-hover alone also changes when a stationary pointer sits over a
+        // scrolling or recycled row. Only report window-space mouse motion.
+        if e.kind == PointerEventKind.move && e.touch-finger-id == 0 && !root.held && !root.previewing {
+            root.hover(x, y);
+        }
+    }
     // The same application can appear in both the picker and launcher.
     private property <bool> same-target: pressed-id == entry.id && pressed-stamp == entry.file-stamp
         && adding-at-press == adding;
@@ -143,20 +157,24 @@ export component Choice inherits Rectangle {
         root.adding-at-press = root.adding;
     }
     private property <bool> add: root.entry.id == "";
-    private property <bool> two-lines: root.entry.hint != "";
-    private property <bool> reveal: root.selected || hit.has-hover || star.has-hover || more.has-hover;
-    border-radius: root.tile ? 9px : 8px;
-    background: selected ? Palette.light : reveal ? Palette.hover : transparent;
+    private property <bool> single: root.entry.file && root.compact && !root.tile;
+    private property <bool> two-lines: !root.single && root.entry.hint != "";
+    private property <bool> inline-path: root.single && root.entry.hint != "" && root.width > 315px;
+    private property <bool> pointed: hit.has-hover || star.has-hover || more.has-hover;
+    private property <bool> reveal: root.selected || root.pointed;
+    border-radius: root.tile ? 12px : root.single ? 8px : 10px;
+    background: root.paint-active ? Palette.selection : !root.selected && root.pointed ? Palette.wash : transparent;
     height: tile ? Metrics.tile-height : Metrics.row-height;
     accessible-role: button;
-    accessible-label: entry.label + (root.two-lines ? " " + root.entry.hint : "");
+    accessible-label: entry.label + (root.entry.hint != "" ? " " + root.entry.hint : "");
     accessible-action-default => {root.action("open",root.entry.id);}
     private property <bool> compact-grid: root.tile && root.height <= 69px;
     private property <length> tile-gap: root.two-lines ? 2px : root.compact-grid ? 3px : 5px;
     glyph := Rectangle {
-        x: root.tile ? (parent.width - self.width) / 2 : 10px;
+        x: root.tile ? (parent.width - self.width) / 2 : root.entry.file ? 10px : 11px;
         y: (parent.height - self.height - (root.tile ? root.tile-gap + (root.two-lines ? 27px : 19.5px) : 0px)) / 2;
-        width: root.tile ? (root.compact-grid ? 34px : 36px) : root.entry.file ? 31px : 27px; height: self.width;
+        width: root.tile ? (root.compact-grid ? 34px : 37px) : root.single ? 23px : root.entry.file ? 30px : 28px;
+        height: self.width;
         if root.entry.icon.width > 0 : Image {
             source: root.entry.icon; width: parent.width; height: parent.height; image-fit: contain;
         }
@@ -176,7 +194,12 @@ export component Choice inherits Rectangle {
                 colorize: root.reveal ? Palette.accent : Palette.subtle;
             }
         }
-        if !root.add && !root.entry.file && !root.entry.folder && root.entry.icon.width == 0 : Rectangle {
+        if root.entry.calculation : Rectangle {
+            border-radius: 7px; background: Palette.wash;
+            Text { text: "="; font-size: 20px; font-weight: 600; color: Palette.accent;
+                horizontal-alignment: center; vertical-alignment: center; }
+        }
+        if !root.entry.calculation && !root.add && !root.entry.file && !root.entry.folder && root.entry.icon.width == 0 : Rectangle {
             border-radius: 8px; background: Palette.surface;
             border-width: 1px; border-color: Palette.outline;
             Image { width: 18px; height: 18px; colorize: root.entry.missing ? Palette.subtle : Palette.accent;
@@ -186,47 +209,63 @@ export component Choice inherits Rectangle {
     private property <bool> dated: root.entry.file && !root.previewing && root.entry.file-date != "";
     if root.dated : Text {
         x: parent.width - 128px; width: 80px; text: root.entry.file-date;
-        color: Palette.muted; font-size: 12px; horizontal-alignment: right;
+        color: Palette.faint; font-size: 11.5px; horizontal-alignment: right; font-family: Metrics.latin-font;
     }
+    private property <length> label-left: root.tile ? 4px : glyph.x + glyph.width + (root.entry.file ? 10px : 11px);
+    private property <length> label-width: max(0px, root.width - root.label-left -
+        (root.tile ? 4px : root.dated ? 128px : root.entry.file || root.adding ? 48px : 86px));
     title := ResultLine {
-        x: root.tile ? 4px : glyph.x + glyph.width + 10px;
-        width: parent.width - self.x - (root.tile ? 4px : root.dated ? 128px : root.entry.file || root.adding ? 48px : 86px);
-        y: root.tile ? glyph.y + glyph.height + root.tile-gap : root.two-lines ? (parent.height - 40px) / 2 : parent.height == 51px ? -1px : 0px;
-        height: root.tile ? (root.two-lines ? 16px : 19.5px) : root.two-lines ? 21px : parent.height;
+        x: root.label-left;
+        width: root.inline-path ? (root.label-width - 12px) * 0.58 : root.label-width;
+        y: root.tile ? glyph.y + glyph.height + root.tile-gap : root.two-lines ? (parent.height - 35px) / 2 : parent.height == 51px ? -1px : 0px;
+        height: root.tile ? (root.two-lines ? 16px : 19.5px) : root.two-lines ? 19px : parent.height;
         value: root.entry.label; centered: root.tile;
         prefix: root.entry.before-match; matched: root.entry.match-text; suffix: root.entry.after-match;
-        tint: root.entry.missing ? Palette.muted : (root.tile && root.selected) || (root.add && root.reveal) ? Palette.accent :
-            root.add ? Palette.muted : Palette.ink;
-        size: root.tile ? (root.two-lines ? 12px : 13px) : 14px; weight: root.tile ? 400 : 500;
+        extension: root.entry.extension;
+        tint: root.add && root.reveal ? Palette.accent : root.add || root.entry.missing ? Palette.muted : Palette.ink;
+        size: root.tile ? (root.two-lines ? 12px : 12.5px) : root.single ? 13.5px : 14px; weight: 500;
     }
-    if root.two-lines : ResultLine {
-        private property <bool> compact: root.previewing && root.entry.file && root.entry.compact-hint != "";
-        x: root.tile ? 3px : title.x; y: root.tile ? parent.height - 14px : title.y + title.height + 1px;
-        height: root.tile ? 13px : 18px; width: root.tile ? parent.width - 6px : title.width;
+    if root.two-lines || root.inline-path : ResultLine {
+        private property <bool> narrow: root.previewing && root.entry.file && root.entry.compact-hint != "";
+        x: root.tile ? 3px : root.inline-path ? title.x + title.width + 12px : title.x;
+        y: root.tile ? parent.height - 14px : root.inline-path ? 0px : title.y + title.height;
+        height: root.tile ? 13px : root.inline-path ? parent.height : 16px;
+        width: root.tile ? parent.width - 6px : root.inline-path ? root.label-width - title.width - 12px : title.width;
         centered: root.tile;
-        value: self.compact ? root.entry.compact-hint : root.entry.hint;
-        prefix: self.compact ? root.entry.compact-prefix : root.entry.hint-prefix;
-        matched: self.compact ? root.entry.compact-match : root.entry.hint-match;
-        suffix: self.compact ? root.entry.compact-suffix : root.entry.hint-suffix;
-        size: root.tile ? 11px : 12px; tint: Palette.muted;
+        value: self.narrow ? root.entry.compact-hint : root.entry.hint;
+        prefix: self.narrow ? root.entry.compact-prefix : root.entry.hint-prefix;
+        matched: self.narrow ? root.entry.compact-match : root.entry.hint-match;
+        suffix: self.narrow ? root.entry.compact-suffix : root.entry.hint-suffix;
+        size: root.tile ? 11px : root.inline-path ? 11.5px : 12px; tint: Palette.faint;
     }
     if root.number > 0 : Text {
         x: parent.width - 19px; y: 5px; text: root.number; font-size: 11px; color: Palette.subtle;
     }
     hit := TouchArea {
         mouse-cursor: pointer;
-        if !root.add : Tooltip {
-            PathTip { value: root.entry.file ? root.entry.id : root.entry.label + "\n" + root.entry.location; }
-        }
         pointer-event(e) => {
+            root.track-pointer(e, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             if e.kind == PointerEventKind.down {
                 root.moved-tile = false;
+                root.dragged-file = false;
                 // A virtualized row can be recycled between the two clicks.
                 root.repeat-target = root.preview-at-press && root.previewing && root.selected
                     && root.same-target && e.button == PointerEventButton.left;
                 root.preview-at-press = root.previewing && e.button == PointerEventButton.left;
                 root.capture-target();
-                if e.button == PointerEventButton.right && !root.adding && !root.add {root.action("menu",root.entry.id);}
+                if e.button == PointerEventButton.right && !root.adding && !root.add {
+                    root.context-at(self.absolute-position.x + self.mouse-x,self.absolute-position.y + self.mouse-y);
+                    root.action("menu",root.entry.id);
+                }
+            }
+            if e.kind == PointerEventKind.move && e.touch-finger-id == 0 && self.pressed &&
+                root.entry.file && !root.dragged-file &&
+                max(Math.abs(self.mouse-x - self.pressed-x), Math.abs(self.mouse-y - self.pressed-y)) >= 6px {
+                // Native drag can reenter the event loop. Disarm clicks first,
+                // including after cancellation or recycling of the pressed row.
+                root.dragged-file = true;
+                root.repeat-target = false;
+                if root.same-target && root.preview-at-press == root.previewing { root.drag-out(); }
             }
             if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.sortable && root.same-target {
                 let delta = Math.round((self.mouse-x - self.pressed-x) / (root.width + Metrics.tile-gap));
@@ -238,16 +277,19 @@ export component Choice inherits Rectangle {
                 }
             }
         }
-        clicked => {if !root.moved-tile && root.same-target && root.preview-at-press == root.previewing {root.action(root.previewing ? "select" : "open",root.entry.id);}}
+        clicked => {if !root.dragged-file && !root.moved-tile && root.same-target && root.preview-at-press == root.previewing {root.action(root.previewing ? "select" : "open",root.entry.id);}}
         double-clicked => {if root.repeat-target && root.previewing && root.same-target {root.action("open",root.entry.id);}}
     }
     star := TouchArea {
         x: parent.width - 76px; width: 28px; height: 32px;
-        enabled: !root.tile && !root.entry.file && !root.adding;
+        enabled: !root.entry.calculation && !root.tile && !root.entry.file && !root.adding;
         mouse-cursor: pointer;
-        pointer-event(e) => { if e.kind == PointerEventKind.down {root.capture-target();} }
+        pointer-event(e) => {
+            root.track-pointer(e, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            if e.kind == PointerEventKind.down {root.capture-target();}
+        }
         clicked => {if root.same-target {root.action("star",root.entry.id);}}
-        if root.reveal && !root.tile && !root.entry.file && !root.adding : Image {
+        if star.enabled && root.reveal : Image {
             width: 17px; height: 17px;
             source: root.entry.favorite ? @image-url("icons/filled.svg") : @image-url("icons/star.svg");
             colorize: root.entry.favorite || star.has-hover ? Palette.favorite : Palette.muted;
@@ -255,12 +297,26 @@ export component Choice inherits Rectangle {
     }
     more := TouchArea {
         x: parent.width - 38px; width: 28px; height: 32px;
-        enabled: !root.tile && !root.adding; mouse-cursor: pointer;
-        pointer-event(e) => { if e.kind == PointerEventKind.down {root.capture-target();} }
+        enabled: !root.entry.calculation && !root.tile && !root.adding; mouse-cursor: pointer;
+        pointer-event(e) => {
+            root.track-pointer(e, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            if e.kind == PointerEventKind.down {root.capture-target();}
+        }
         clicked => {if root.same-target {root.action("menu",root.entry.id);}}
-        if root.reveal && !root.tile : Image {
-            width: 17px; height: 17px; source: root.adding ? @image-url("icons/plus.svg") : @image-url("icons/more.svg");
-            colorize: more.has-hover ? Palette.accent : Palette.muted;
+        private property <bool> show-key: root.selected && root.hints && !root.pointed &&
+            !root.tile && !root.adding && !root.entry.missing && (!root.entry.file || root.entry.can-open);
+        if self.show-key : Rectangle {
+            width: 18px; height: 18px; border-radius: 5px;
+            background: Palette.wash; border-width: 1px; border-color: Palette.key-edge;
+            Image { width: 12px; height: 12px; source: @image-url("icons/enter.svg"); colorize: Palette.muted; }
+        }
+        if !root.entry.calculation && root.reveal && !root.tile && !self.show-key : Rectangle {
+            width: 27px; height: 26px; border-radius: 7px;
+            background: more.pressed ? Palette.pressed : more.has-hover ? Palette.wash : transparent;
+            Image {
+                width: 16px; height: 16px; source: root.adding ? @image-url("icons/plus.svg") : @image-url("icons/more.svg");
+                colorize: more.has-hover ? Palette.ink : Palette.muted;
+            }
         }
     }
 }

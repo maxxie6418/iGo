@@ -32,6 +32,7 @@ use std::cell::{Cell, RefCell};
 pub(super) struct Context {
     ui: slint::Weak<App>,
     tasks: RefCell<Vec<(usize, bool)>>,
+    pin: Cell<Option<(usize, NSRange)>>,
     clocks: RefCell<Vec<(usize, String, String)>>,
     layout_width: Cell<f64>,
     length: Cell<Option<usize>>,
@@ -57,6 +58,7 @@ define_class!(
             self.setNeedsDisplay(true);
             if !self.composing() {
                 self.ivars().length.set(None);
+                self.ivars().pin.set(None);
                 self.ivars().layout_width.set(0.);
                 self.ivars().preedit.take();
                 self.post("note-changed");
@@ -112,6 +114,7 @@ define_class!(
             objc2_app_kit::NSGraphicsContext::restoreGraphicsState_class();
             if !self.composing() {
                 self.draw_tasks(rect);
+                self.draw_pin(rect);
                 for (offset, _, caption) in self.ivars().clocks.borrow().iter() {
                     let Some(y) = self.clock_y(*offset) else { continue };
                     if y + 22. >= rect.origin.y && y <= rect.origin.y + rect.size.height {
@@ -224,6 +227,7 @@ impl NoteView {
         let this = Self::alloc(mtm).set_ivars(Context {
             ui: ui.as_weak(),
             tasks: RefCell::default(),
+            pin: Cell::default(),
             clocks: RefCell::default(),
             layout_width: Cell::default(),
             length: Cell::default(),
@@ -393,6 +397,92 @@ impl NoteView {
                 path.stroke();
             }
         }
+    }
+
+    pub(super) fn set_pin(&self, index: Option<usize>) {
+        let cached = &self.ivars().pin;
+        // Committed edits invalidate the range in textDidChange. Moving the
+        // caret, reparenting and reflow do not change character offsets.
+        if cached.get().map(|(i, _)| i) == index {
+            return;
+        }
+        cached.set(
+            index.and_then(|i| {
+                lines::pin_range(&self.string().to_string(), i).map(|range| (i, range))
+            }),
+        );
+        self.setNeedsDisplay(true);
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_pin_range(&self) -> bool {
+        let label = self.ivars().ui.unwrap().get_pin_label();
+        if label.is_empty() {
+            return false;
+        }
+        let (_, range) = self.ivars().pin.get().expect("missing native pin range");
+        let text = self.string();
+        assert!(range.end() <= text.length());
+        let pinned = text.substringWithRange(range).to_string();
+        assert_eq!(pinned.chars().take(240).collect::<String>(), label.as_str());
+        true
+    }
+
+    // Draw over TextKit rather than modifying the document or the underline
+    // attributes used by marked text. Resolve wrapping at every paint so a
+    // reminder, a resize or detaching the editor cannot leave a stale line.
+    fn draw_pin(&self, mut rect: NSRect) {
+        let Some((_, range)) = self.ivars().pin.get() else {
+            return;
+        };
+        let Some(ui) = self.ivars().ui.upgrade() else {
+            return;
+        };
+        if range.end() > self.string().length() {
+            return;
+        }
+        // SAFETY: Both objects belong to this view's original text system.
+        let (Some(layout), Some(container)) =
+            (unsafe { (self.layoutManager(), self.textContainer()) })
+        else {
+            return;
+        };
+        let origin = self.textContainerOrigin();
+        rect.origin.y -= origin.y;
+        rect.origin.x = 0.;
+        rect.size.width = container.size().width;
+        let visible = layout.glyphRangeForBoundingRect_inTextContainer(rect, &container);
+        // SAFETY: This UTF-16 range belongs to the unmodified native string.
+        let glyphs = unsafe {
+            layout.glyphRangeForCharacterRange_actualCharacterRange(range, std::ptr::null_mut())
+        };
+        let mut start = glyphs.location.max(visible.location);
+        let end = glyphs.end().min(visible.end());
+        let red = ui.global::<crate::Palette>().get_pin_red();
+        let c = |v: u8| f64::from(v) / 255.;
+        NSColor::colorWithSRGBRed_green_blue_alpha(c(red.red()), c(red.green()), c(red.blue()), 1.)
+            .setStroke();
+        let path = NSBezierPath::bezierPath();
+        path.setLineWidth(1.5);
+        while start < end {
+            let mut line = NSRange::default();
+            // SAFETY: start is a valid character glyph and line is writable.
+            let fragment =
+                unsafe { layout.lineFragmentRectForGlyphAtIndex_effectiveRange(start, &mut line) };
+            let next = end.min(line.end());
+            if next <= start {
+                break;
+            }
+            let bounds = layout
+                .boundingRectForGlyphRange_inTextContainer(NSRange::from(start..next), &container);
+            let baseline = fragment.origin.y + layout.locationForGlyphAtIndex(start).y;
+            let y = origin.y + (baseline + 3.5).min(fragment.origin.y + fragment.size.height - 1.);
+            let x = origin.x + bounds.origin.x;
+            path.moveToPoint(NSPoint::new(x, y));
+            path.lineToPoint(NSPoint::new(x + bounds.size.width, y));
+            start = next;
+        }
+        path.stroke();
     }
 
     fn clock_y(&self, offset: usize) -> Option<f64> {

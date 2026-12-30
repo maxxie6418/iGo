@@ -12,6 +12,7 @@ pub struct Entry {
     pub primary: String,
     pub pronunciation: String,
     pub senses: Vec<Sense>,
+    pub links: Vec<super::LinkedSense>,
     pub forms: Vec<(String, String)>,
     pub notes: Vec<(String, String)>,
 }

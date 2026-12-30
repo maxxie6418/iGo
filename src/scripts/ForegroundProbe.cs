@@ -174,11 +174,11 @@ public static class DesktopForegroundProbe {
             return WindowFromPoint(point) == w ? color : -1;
         }
         try {
-            if (home) return Pixel(348,14) == 0xffffff && WindowProbe.Logo(Pixel(25,19));
-            if (Pixel(15,89) != 0xfff5e7) return false;
+            if (home) return Pixel(348,14) == 0xf8f6f4 && WindowProbe.Logo(Pixel);
+            if (!WindowProbe.Selected(Pixel(15,89),false)) return false;
             // Icons are disabled in this fixture. A second placeholder is
             // visible for V, while the committed Chinese query has one hit.
-            return frame.Px(135) >= r.bottom || Pixel(23,135) == (chinese ? 0xffffff : 0xfaf9f8);
+            return frame.Px(135) >= r.bottom || Pixel(23,135) == (chinese ? 0xf8f6f4 : 0xffffff);
         } finally { ReleaseDC(Zero, dc); }
     }
 

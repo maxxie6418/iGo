@@ -101,11 +101,11 @@ export component Media inherits Rectangle {
     if !root.info.needs-access : Rectangle {
         x: parent.width - self.width - 30px * root.openness; width: Metrics.button; height: Metrics.button;
         border-radius: self.width / 2;
-        background: Palette.ink;
+        background: root.compact ? (play.has-hover ? Palette.selection : Palette.wash) : Palette.ink;
         opacity: !root.info.can-play ? 0.46 : play.pressed ? 0.72 : play.has-hover ? 0.84 : 1;
         animate opacity { duration: root.reduced ? 0ms : Metrics.feedback; }
         Image {
-            width: 16px; height: 16px; colorize: Palette.panel;
+            width: root.compact ? 14px : 16px; height: self.width; colorize: root.compact ? Palette.muted : Palette.panel;
             source: root.info.system-control ? @image-url("icons/play-pause.svg") : root.info.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
         }
         play := TouchArea {

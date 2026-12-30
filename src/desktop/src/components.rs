@@ -1,14 +1,32 @@
 slint::slint! {
     #[edition = "1.19"]
+    import { PreferencesWindow, PreferenceGroup, Volume } from "../ui/workspace.slint";
     import { ReminderSheet } from "../ui/reminder.slint";
-    import { App, Entry, OptionRow, MenuItem } from "../ui/window.slint";
+    import { App, Entry, OptionRow } from "../ui/window.slint";
+    import { MenuItem } from "../ui/v2.slint";
     import { DeskWindow } from "../ui/desk.slint";
     import { Preview } from "../ui/preview.slint";
     import { Palette, Metrics } from "../ui/shared.slint";
     import { MediaInfo } from "../ui/media.slint";
     import { Translation, TrRow } from "../ui/translation.slint";
     import { Chat } from "../ui/chat.slint";
-    export { ReminderSheet, DeskWindow, App, Preview, Entry, OptionRow, MenuItem, Palette, Metrics, MediaInfo, Translation, TrRow, Chat }
+    export { PreferencesWindow, PreferenceGroup, Volume, ReminderSheet, DeskWindow, App, Preview, Entry, OptionRow, MenuItem, Palette, Metrics, MediaInfo, Translation, TrRow, Chat }
+}
+
+// Slint invokes the attributes hook in new(), before it sets the window title.
+// Scope the initial taskbar policy to the paper, never the launcher or reminders.
+#[cfg(windows)]
+thread_local! {
+    static CREATING_DESK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn desk_window() -> Result<DeskWindow, slint::PlatformError> {
+    #[cfg(windows)]
+    CREATING_DESK.set(true);
+    let desk = DeskWindow::new();
+    #[cfg(windows)]
+    CREATING_DESK.set(false);
+    desk
 }
 
 pub fn window() -> Result<App, String> {
@@ -24,6 +42,11 @@ pub fn window() -> Result<App, String> {
             }
             .into(),
         );
+    #[cfg(windows)]
+    let backend = backend.with_winit_window_attributes_hook(|attrs| {
+        use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+        attrs.with_skip_taskbar(CREATING_DESK.get())
+    });
     #[cfg(target_os = "macos")]
     let backend = {
         use slint::winit_030::{

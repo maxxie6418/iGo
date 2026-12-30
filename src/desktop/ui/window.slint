@@ -1,7 +1,7 @@
 import { PanelScroll as ScrollView } from "shared.slint";
 import { Palette, Metrics, IconButton } from "shared.slint";
 import { FolderLabel } from "folder-label.slint";
-import { Entry, Caption, Choice, EntryTip, PathTip } from "entries.slint";
+import { Entry, Caption, Choice, EntryTip } from "entries.slint";
 import { OptionRow, PreferencesPanel, SettingsDetail } from "settings.slint";
 import { Media, MediaInfo } from "media.slint";
 import { Translation, TranslationBar, TranslationBody } from "translation.slint";
@@ -9,18 +9,59 @@ import { Chat, ChatBar, ChatBody } from "chat.slint";
 import { Preview, PreviewPane, PreviewButton } from "preview.slint";
 import { Connection } from "connection.slint";
 import { PromptEditor } from "prompt-editor.slint";
-import { NoteBar, WebAction, NoteTitle } from "tools.slint";
-import { ContextMenu, MenuItem, DialogSurface, DialogFooter } from "v2.slint";
-export { Entry, OptionRow, MenuItem }
+import { NoteBar, WebAction } from "tools.slint";
+import { ContextMenu, MenuItem as ActionItem, DialogSurface, DialogFooter, KeyHint } from "v2.slint";
+export { Entry, OptionRow }
+
+component SearchAlternative inherits Rectangle {
+    in property <string> label;
+    in property <string> shortcut;
+    in property <image> art;
+    callback choose();
+    accessible-role: button; accessible-label: label;
+    accessible-action-default => {root.choose();}
+    width: line.preferred-width + 20px; height: 32px; border-radius: 8px;
+    background: hit.pressed ? Palette.pressed : hit.has-hover ? Palette.selection : Palette.wash;
+    line := HorizontalLayout {
+        x: 10px; y: 0; height: 32px; width: self.preferred-width; spacing: 6px; alignment: center;
+        if root.art.width > 0 : Rectangle {
+            width: 15px;
+            Image {width: 15px; height: 15px; source: root.art; colorize: Palette.accent;}
+        }
+        Text {text: root.label; vertical-alignment: center; color: Palette.accent; font-size: 13px; font-weight: 500;}
+        if root.shortcut != "" : Rectangle {
+            width: badge.width;
+            badge := KeyHint {key: root.shortcut; height: 21px;}
+        }
+    }
+    hit := TouchArea {mouse-cursor: pointer; clicked => {root.choose();}}
+}
+
+component FileTips inherits Rectangle {
+    in property <bool> filtered;
+    width: 230px; height: filtered ? 64px : 96px;
+    for tip[i] in [
+        { example: "报告", usage: "按名称搜索" },
+        { example: "bg", usage: "用拼音首字母搜「报告」" },
+        { example: "报告 .pdf", usage: "只查 PDF 文件" }
+    ] : Rectangle {
+        y: i * 32px; height: 32px; visible: i < 2 || !root.filtered;
+        Text {
+            x: 0; width: 76px;
+            text: tip.example; color: Palette.text; font-size: 13px; font-weight: 500;
+        }
+        Text { x: 86px; text: tip.usage; color: Palette.muted; font-size: 13px; }
+    }
+}
 
 // One compact row for the initial prompt or an unsuccessful file query.
 component SearchPrompt inherits Rectangle {
     in property <bool> pinyin;
     in property <bool> files;
     in property <bool> folders;
-    in property <bool> blank;
     in property <string> message;
     in property <int> alternatives;
+    in property <bool> filtered;
     callback add-favorite();
     callback scope();
     callback broaden();
@@ -35,9 +76,9 @@ component SearchPrompt inherits Rectangle {
         }
     }
     Text {
-        x: Metrics.gutter + 44px; width: parent.width - self.x - (root.alternatives > 0 ? 258px : 170px);
+        x: Metrics.gutter + 44px; width: parent.width - self.x - (root.filtered ? 258px : 170px);
         text: !root.files ? (root.pinyin ? "按名称、拼音或首字母查找应用" : "按名称查找应用") :
-            !root.blank ? root.message : root.folders ? "输入文件夹名称或路径" : "输入名称、路径或扩展名";
+            root.message != "" ? root.message : root.folders ? "输入文件夹名称或路径" : "输入名称、路径或扩展名";
         color: Palette.text; font-size: Metrics.body-size; overflow: elide;
     }
     if !root.files : Rectangle {
@@ -60,10 +101,10 @@ component SearchPrompt inherits Rectangle {
         Image {x: 65px; width: 13px; height: 13px; source: @image-url("icons/arrow.svg"); colorize: Palette.accent;}
         scope-hit := TouchArea {mouse-cursor: pointer; clicked=>{root.scope();}}
     }
-    if root.alternatives > 0 : Rectangle {
+    if root.filtered : Rectangle {
         x: parent.width - 240px; width: 132px; height: 30px; border-radius: 6px; background: Palette.light;
-        accessible-role: button; accessible-label: "查看匹配文件"; accessible-action-default => {root.broaden();}
-        Text {text: "查看 " + root.alternatives + " 个文件"; color: Palette.accent; font-size: 13px;}
+        accessible-role: button; accessible-label: "清除类型筛选"; accessible-action-default => {root.broaden();}
+        Text {text: root.alternatives > 0 ? "查看 " + root.alternatives + " 个文件" : "清除类型筛选"; color: Palette.accent; font-size: 13px;}
         TouchArea {mouse-cursor: pointer; clicked=>{root.broaden();}}
     }
 }
@@ -76,6 +117,13 @@ export component App inherits Window {
     preferred-width: Metrics.panel-width;
     preferred-height: Metrics.header;
     in property <string> reminder-countdown;
+    out property <length> reminder-x;
+    out property <length> reminder-y;
+    function edit-first(x: length, y: length) {
+        root.reminder-x = x;
+        root.reminder-y = y;
+        root.command("first-reminder");
+    }
     in property <string> reminder-excerpt;
     in property <bool> reminder-due;
     in property <bool> frost-active;
@@ -106,7 +154,7 @@ export component App inherits Window {
     in property <string> empty;
     in property <string> menu;
     in-out property <int> menu-index;
-    in property <[MenuItem]> actions;
+    in property <[ActionItem]> actions;
     in property <[Entry]> rows;
     in property <[OptionRow]> options;
     in property <string> detail-title;
@@ -127,9 +175,15 @@ export component App inherits Window {
     public function edit-folder() { folder-label.edit(); }
     in property <bool> noting;
     in property <bool> detached;
-    in property <string> desk-preview;
+    in property <[string]> desk-preview;
+    in property <int> pinned-line: -1;
     in property <string> engine;
     in property <string> web-shortcut;
+    in property <string> cycle-shortcut;
+    in property <string> web-key;
+    out property <bool> app-miss: search-menu && !file-mode && !blank && !home && !language && !composing &&
+        !busy && rows.length == 0;
+    in property <image> browser-icon;
     in property <int> note-active;
     in property <bool> note-pinned;
     in property <bool> note-reminded;
@@ -144,29 +198,46 @@ export component App inherits Window {
     out property <length> pin-x: pin-tab ? 16px : (Metrics.panel-width - pin-width) / 2;
     out property <length> pin-radius: pin-tab ? Metrics.pin-tab-radius : Metrics.pin-float-radius;
     out property <length> pin-space: home && pin-label != "" && !composing ? Metrics.pin-height + (pin-tab ? 0px : 8px) : 0px;
-    private property <length> timer-space: !settings && reminder-countdown != "" ? (home || noting ? 112px : 32px) : 0px;
+    private property <length> timer-space: !settings && !noting && !pin-writing && reminder-countdown != "" ? (home ? 112px : 32px) : 0px;
     in property <int> note-count;
     in property <string> note-status;
     in property <string> note-error;
     out property <bool> collapsed: minimal && (home || pin-writing);
     private property <bool> footer: split && !settings && !minimal;
     private property <bool> tools-below: bottom && !settings && !minimal;
-    private property <bool> web-visible: !pin-writing && !blank && !noting && !settings && !composing;
+    out property <bool> media-visible: media.active && query == "" && !composing && !settings;
+    out property <bool> web-visible: !pin-writing && !blank && !noting && !settings && !composing;
+    out property <bool> translate-visible: web-visible && translation-enabled && !translating && !chatting;
+    private property <length> web-space: web-visible ? 42px : 0px;
+    private property <length> translate-space: translate-visible ? 74px : 0px;
     out property <length> body-top: pin-space + Metrics.header + (tools-below || minimal ? 0px : Metrics.toolbar);
     out property <length> reserved: body-top + (tools-below || footer ? Metrics.toolbar : 0px);
     out property <length> body-height: max(0px,root.height - reserved);
     changed body-height => {if root.noting {root.command("note-layout");}}
     private property <int> pane-rank: noting ? 4 : chatting ? 3 : translating ? 2 : file-mode ? 1 : 0;
-    private property <float> pane-position: pane-rank;
-    animate pane-position {duration: root.settings || root.reduced ? 0ms : 235ms; easing: ease-out;}
+    in property <bool> presenting;
+    in property <bool> parked;
+    out property <float> pane-position: parked ? -1 : pane-rank;
+    animate pane-position {duration: root.parked || root.presenting || root.settings || root.reduced ? 0ms : 210ms; easing: ease-out;}
     private property <float> shift: clamp(pane-rank - pane-position,-1,1);
     in property <bool> app-grid;
     in property <bool> adding;
     in property <bool> managing;
     private property <bool> previewing: file-mode && Preview.enabled && Preview.expanded;
-    private property <bool> offer-preview: file-mode && Preview.enabled && (selected >= 0 || previewing);
+    private property <bool> offer-preview: file-mode && Preview.enabled;
+    in property <bool> held;
+    in property <bool> compact-files;
+    in property <bool> show-paths;
+    in property <string> file-scope: "文件与文件夹";
+    private property <bool> single-row: file-mode && compact-files;
+    in property <bool> keyboard-selection;
     in property <bool> settings;
     in property <bool> files-enabled;
+    private property <string> app-prompt: mode == "apps" && files-enabled && !adding && !managing && !app-grid ? "搜索应用和文件" : "搜索应用";
+    in property <bool> translation-enabled;
+    in property <bool> notes-enabled;
+    in property <bool> auto-index;
+    in property <bool> filtered;
     private property <bool> search-menu: !settings && (file-mode || (mode == "apps" && !adding && !managing));
     in property <bool> file-mode;
     in property <bool> translating;
@@ -221,9 +292,11 @@ export component App inherits Window {
     out property <int> anchor: editor.anchor-position-byte-offset;
     // Rendering, icon requests and keyboard navigation share the same rows.
     out property <int> result-columns: home || app-grid ? Metrics.grid-columns : 1;
-    out property <length> result-top: minimal ? Metrics.direct-top : app-grid ? (footer ? 4px : 3px) : footer ? 4px : Metrics.row-padding;
+    out property <length> result-top: minimal ? Metrics.direct-top : single-row ? (footer ? 7px : 5px) : app-grid ? (footer ? 4px : 3px) : footer ? 4px : Metrics.row-padding;
     out property <length> result-bottom: minimal ? Metrics.direct-bottom : result-top;
-    out property <length> result-height: minimal ? Metrics.direct-row-height : app-grid ? (footer ? 69px : Metrics.tile-height) : footer ? 42px : Metrics.row-height;
+    // Settings can change density while the results themselves are unmounted.
+    out property <length> file-row-height: compact-files ? (split ? 32px : 36px) : split ? 42px : Metrics.row-height;
+    out property <length> result-height: minimal ? Metrics.direct-row-height : file-mode ? file-row-height : app-grid ? (footer ? 69px : Metrics.tile-height) : footer ? 42px : Metrics.row-height;
     private property <length> row-gap: app-grid ? (footer ? 6px : 8px) : 0px;
     out property <length> result-stride: result-height + row-gap;
     private property <int> row-count: Math.ceil(rows.length / result-columns);
@@ -233,15 +306,17 @@ export component App inherits Window {
         max(0, min(row-count - buffered-rows, Math.floor(-scroll / result-stride) - 1));
     out property <int> result-count: home ? rows.length : min(rows.length - result-first, buffered-rows * result-columns);
     out property <length> desired: pin-space + (collapsed ? Metrics.header : Metrics.panel-height);
-    out property <length> drawn: desired;
-    animate drawn {duration: root.reduced ? 0ms : root.collapsed ? 205ms : 235ms; easing: ease-in-out;}
-    changed drawn => {root.command("animate-height");}
+    out property <length> drawn: parked ? 0px : desired;
+    animate drawn {duration: root.parked || root.presenting || root.reduced ? 0ms : root.collapsed ? 150ms : 240ms; easing: ease-in-out;}
+    changed drawn => {if !root.parked && !root.presenting {root.command("animate-height");}}
+    out property <length> initial-home-height: Metrics.header + (pin-label != "" ? Metrics.pin-height + (pin-tab ? 0px : 8px) : 0px);
     out property <length> home-top: footer ? 36px : 40px;
     out property <length> home-stride: footer ? 104px : 122px;
     out property <length> home-height: footer ? Metrics.split-tile-height : Metrics.tile-height;
     private property <length> caption-top: footer ? 8px : 11px;
     private property <length> offset: first-count > 0 ? home-stride : 0px;
     private property <bool> prompt: (home && starter) || (file-mode && rows.length == 0);
+    out property <bool> file-tips: file-mode && blank && search-hints;
     out property <length> total: prompt ? 68px : home ? home-top + offset + home-height + (footer ? 8px : 12px) : rows.length == 0 ? 108px :
         result-top + result-bottom + result-stride * row-count - row-gap;
     private property <length> physical-unit: 1phx;
@@ -253,6 +328,26 @@ export component App inherits Window {
     changed physical-unit => {root.command("scale");}
     changed scroll => {root.command("scroll");}
     callback command(string);
+    callback hover-result(int);
+    callback drag-file(int);
+    private property <length> pointer-x: -1px;
+    private property <length> pointer-y: -1px;
+    private property <length> menu-x: -1px;
+    private property <length> menu-y: -1px;
+    changed menu => {
+        if root.menu == "" { root.menu-x = -1px; root.menu-y = -1px; }
+        else { root.logo-focused = false; }
+    }
+    function point-at(index: int, x: length, y: length) {
+        if x == root.pointer-x && y == root.pointer-y { return; }
+        root.pointer-x = x;
+        root.pointer-y = y;
+        if !root.previewing && !root.composing && !root.managing && root.menu == "" &&
+           root.inspection == "" && root.folder-edit-id == "" && (index != root.selected || root.keyboard-selection || root.tool-focus >= 0) {
+            root.logo-focused = false;
+            root.hover-result(index);
+        }
+    }
     callback action(string,string);
     callback keyboard(string,bool,bool,bool,bool)->bool;
     callback mode-shortcut(string,bool,bool,bool)->bool;
@@ -279,25 +374,26 @@ export component App inherits Window {
         border-bottom-right-radius: root.pin-tab ? 0px : root.pin-radius;
         border-width: 1px; border-color: !root.frost-active ? Palette.edge : Platform.os == OperatingSystemType.macos ? Palette.frost-line : transparent;
         background: !root.frost-active ? Palette.panel : Platform.os == OperatingSystemType.macos ? Palette.frost-pin : transparent;
-        accessible-role: button; accessible-label: "取消置顶";
-        accessible-action-default => {root.command("unpin");}
-        TouchArea { mouse-cursor: pointer; clicked=>{root.command("unpin");} }
+        go := TouchArea {
+            accessible-role: button; accessible-label: "打开便签：" + root.pin-label;
+            accessible-action-default => {root.command("reveal-pin");}
+            mouse-cursor: pointer; clicked=>{root.command("reveal-pin");}
+        }
         Rectangle {
             x: 6px; width: 30px; height: 30px; border-radius: root.pin-tab ? 8px : 15px;
             background: pin-hit.has-hover ? Palette.hover : transparent;
             Image {width: 15px; height: 15px; colorize: Palette.pin-muted;
                 transform-rotation: root.pin-tab ? 0deg : 35deg; source: @image-url("icons/pin.svg");}
-            pin-hit := TouchArea {mouse-cursor: pointer; clicked=>{root.command("unpin");}
-                Tooltip {PathTip {value: "取消置顶";}}}
+            pin-hit := TouchArea {
+                accessible-role: button; accessible-label: "取消置顶";
+                accessible-action-default => {root.command("unpin");}
+                mouse-cursor: pointer; clicked=>{root.command("unpin");}
+            }
         }
         excerpt := Text {x: 44px; width: parent.width - 60px; font-size: 14px; color: go.has-hover ? Palette.accent : Palette.pin-text;
             overflow: elide; text: root.pin-label; }
         Rectangle {x: excerpt.x; y: 29px; width: min(excerpt.preferred-width,excerpt.width); height: 1px;
             background: go.has-hover ? Palette.accent : Palette.pin-line;}
-        go := TouchArea {x: excerpt.x - 3px; width: min(excerpt.preferred-width,excerpt.width) + 6px; height: 34px; mouse-cursor: pointer;
-            clicked=>{root.command("reveal-pin");}
-            Tooltip {PathTip {value: root.pin-label;}}
-        }
     }
     Rectangle {
         x: 0; y: root.pin-space; height: Metrics.header;
@@ -341,117 +437,162 @@ export component App inherits Window {
                 clicked => {if !self.moved-far {root.command("browse");}}
             }
         }
-        if root.noting && !root.blank : NoteTitle {
-            x: 61px; width: cmd.x + cmd.width - self.x; height: parent.height;
-            caption: root.note-pin-input ? "置顶" : "追加";
-            append => {root.command("note-append");}
-        }
-        if root.pin-writing : Rectangle {
-            x: cmd.x - 87px; width: 80px; height: 28px; border-radius: 7px; background: Palette.light;
-            Image {x: 8px; width: 15px; height: 15px; source: @image-url("icons/pin.svg"); colorize: Palette.accent;}
-            Text {x: 29px; text: "置顶"; font-size: 13px; color: Palette.accent;}
-            Image {x: 60px; width: 13px; height: 13px; source: @image-url("icons/enter.svg"); colorize: Palette.accent;}
-            TouchArea {mouse-cursor: pointer; clicked=>{if !root.composing {root.command("pin-save");}}}
-        }
         if root.timer-space > 0px : Rectangle {
-            x: cmd.x - self.width - (root.noting ? 64px : root.web-visible || root.pin-writing ? 100px : 3px);
+            x: cmd.x - self.width - root.translate-space - 3px;
             width: root.timer-space; height: 28px; border-radius: 7px;
             background: bell.has-hover ? Palette.light : transparent;
             Image {x: 7px; width: 16px; height: 16px; source: @image-url("icons/clock.svg"); colorize: root.reminder-due ? Palette.pin-red : Palette.accent;}
             if root.timer-space > 32px : Text {x: 28px; width: parent.width - 29px; text: root.reminder-countdown; overflow: elide; font-size: 13px; color: root.reminder-due ? Palette.pin-red : Palette.text;}
-            bell := TouchArea {mouse-cursor: pointer; clicked=>{root.command("first-reminder");}
-                Tooltip {PathTip { value: root.reminder-excerpt + " · " + root.reminder-countdown; }}}
+            bell := TouchArea {mouse-cursor: pointer; clicked=>{root.edit-first(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);}}
         }
         if root.web-visible : WebAction {
-            x: cmd.x - self.width - 4px; engine: root.engine; shortcut: root.web-shortcut; run=>{root.command("web");}
+            x: parent.width - 13px - self.width; width: root.web-space;
+            browser: root.browser-icon; engine: root.engine; shortcut: root.web-shortcut; run=>{root.command("web");}
+        }
+        if root.translate-visible : Rectangle {
+            x: cmd.x - root.translate-space; width: 65px; height: 28px; border-radius: 7px;
+            accessible-role: button; accessible-label: "翻译";
+            accessible-action-default => {root.command("translation");}
+            border-width: 1px;
+            border-color: translate-hit.has-hover ? Palette.selection-edge : Palette.edge;
+            background: !translate-hit.has-hover ? Palette.wash :
+                translate-hit.pressed ? Palette.selection-edge : Palette.selection;
+            Image {
+                x: 10px; width: 15px; height: 15px; source: @image-url("icons/translate.svg");
+                colorize: translate-hit.has-hover ? Palette.ink : Palette.faint;
+            }
+            Text {
+                x: 29px; width: 27px; text: "翻译"; font-size: 13px;
+                horizontal-alignment: center; vertical-alignment: center;
+                color: translate-hit.has-hover ? Palette.ink : Palette.faint;
+            }
+            translate-hit := TouchArea {
+                mouse-cursor: pointer; clicked=>{root.command("translation");}
+            }
         }
         field := Rectangle {
-            x: 61px; y: 10px; height: 40px; width: cmd.x - self.x - root.timer-space -
-                (root.noting ? 98px - cmd.width : (root.web-visible || root.pin-writing) ? 104px : cmd.width > 0px ? 8px : 0px); clip: true;
+            x: 61px; y: 10px; height: 40px; width: cmd.x - self.x - root.timer-space - root.translate-space -
+                (cmd.width > 0px || root.web-visible ? 8px : 0px); clip: true;
             span := Text {visible: false; text: root.query; font-size: Metrics.input-size; letter-spacing: 0.1px;}
             Text {
                 x: 0; y: 0; width: parent.width; height: parent.height;
                 text: root.query != "" || root.composing ? "" : root.noting ? (root.note-status != "" ? root.note-status : "随手记，回车追加到正文…") :
                     root.settings ? "搜索设置" : root.translating ? "输入待翻译的文字" : root.chatting ?
-                    (root.enter-send ? "输入问题，按 Enter 发送…" : Platform.os == OperatingSystemType.macos ? "输入问题，按 ⌘ Enter 发送…" : "输入问题，按 Ctrl + Enter 发送…") : root.file-mode ? (root.folders ? "搜索文件夹" : "搜索文件和文件夹") : root.app-grid ? "搜索所有应用" : "搜索应用";
+                    (root.enter-send ? "输入问题，按 Enter 发送…" : Platform.os == OperatingSystemType.macos ? "输入问题，按 ⌘ Enter 发送…" : "输入问题，按 Ctrl + Enter 发送…") : root.file-mode ? (root.folders ? "搜索文件夹" : "搜索文件和文件夹") : root.app-grid ? "搜索所有应用" : root.app-prompt;
                 font-weight: Platform.os == OperatingSystemType.macos ? 300 : 400;
                 letter-spacing: 0.1px;
                 color: root.frost-active ? Palette.frost-prompt : Palette.subtle; font-size: Metrics.input-size; vertical-alignment: center;
             }
-            editor := TextInput {
-                read-only: root.detail-title != "" || root.binding-title != "";
-                enabled: root.connection == "";
-                x: 0px; y: 0px; width: parent.width; height: parent.height;
-                text <=> root.query; single-line: root.settings || root.file-mode || root.noting;
-                wrap: root.multiline ? char-wrap : no-wrap;
-                accessible-label: root.noting ? "追加便签" : root.settings ? "搜索设置" : root.translating ? "翻译" : root.chatting ? "AI 对话" : root.file-mode ? "搜索文件和文件夹" : "搜索应用";
-                text-cursor-width: 1.5px;
-                vertical-alignment: root.multiline ? top : center; color: Palette.ink;
-                font-size: root.multiline ? 15px : Metrics.input-size;
-                letter-spacing: 0.1px;
-                selection-background-color: Palette.solid; selection-foreground-color: Palette.on-primary;
-                cursor-position-changed(p) => {
-                    if root.multiline {
-                        self.x = 0;
-                        if p.y + self.y < 0px {self.y = -p.y;}
-                        if p.y + self.y > parent.height - 20px {self.y = parent.height - 20px - p.y;}
-                    } else {
-                    self.y = 0;
-                    if p.x + self.x < 0px || p.x < parent.width - 2px {self.x = min(0px, -p.x + parent.width - 2px);}
-                    if p.x + self.x > parent.width - 2px {self.x = parent.width - 2px - p.x;}
+            context := ContextMenuArea {
+                width: 100%; height: 100%;
+                enabled: !root.composing && !editor.read-only && editor.enabled;
+                private property <bool> actions-allowed: !root.settings && !root.chatting && !root.adding && !root.managing;
+                private property <bool> can-note: root.notes-enabled && !root.blank && !root.has-lines;
+                Menu {
+                    MenuItem { title: "剪切"; enabled: editor.has-selection; activated => { editor.cut(); } }
+                    MenuItem { title: "复制"; enabled: editor.has-selection; activated => { editor.copy(); } }
+                    MenuItem { title: "粘贴"; activated => { editor.paste(); } }
+                    MenuItem { title: "全选"; enabled: root.query != ""; activated => { editor.select-all(); } }
+                    if context.actions-allowed : MenuSeparator {}
+                    if context.actions-allowed : MenuItem {
+                        title: "搜索文件"; enabled: root.files-enabled;
+                        activated => { root.command("files"); }
+                    }
+                    if context.actions-allowed : MenuItem {
+                        title: "翻译"; enabled: root.translation-enabled;
+                        activated => { root.command("translation"); }
+                    }
+                    if context.actions-allowed : MenuItem {
+                        title: Platform.os == OperatingSystemType.macos ? "置顶便签    ⌥ ↑" : "置顶便签    Alt + ↑";
+                        enabled: context.can-note;
+                        activated => { root.command("quick-pin"); }
+                    }
+                    if context.actions-allowed : MenuItem {
+                        title: "计时…"; enabled: context.can-note;
+                        activated => { root.command("quick-timer"); }
                     }
                 }
-                edited => {root.tool-focus = -1; if self.preedit-text == "" {root.command("edit");}}
-                key-pressed(e) => {
-                    if self.preedit-text != "" {return reject;}
-                    if root.binding-title != "" {
-                        root.keyboard(e.text,e.modifiers.control,e.modifiers.shift,e.modifiers.alt,e.repeat);
-                        return accept;
+                editor := TextInput {
+                    read-only: root.detail-title != "" || root.binding-title != "";
+                    enabled: root.connection == "";
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    text <=> root.query; single-line: root.settings || root.file-mode || root.noting;
+                    wrap: root.multiline ? char-wrap : no-wrap;
+                    accessible-label: root.pin-writing || root.note-pin-input ? "便签，回车置顶" : root.noting ? "便签，回车追加" : root.settings ? "搜索设置" : root.translating ? "翻译" : root.chatting ? "AI 对话" : root.file-mode ? "搜索文件和文件夹" : root.app-prompt;
+                    text-cursor-width: 1.5px;
+                    vertical-alignment: root.multiline ? top : center; color: Palette.ink;
+                    font-size: root.multiline ? 15px : Metrics.input-size;
+                    letter-spacing: 0.1px;
+                    selection-background-color: Palette.solid; selection-foreground-color: Palette.on-primary;
+                    cursor-position-changed(p) => {
+                        if root.multiline {
+                            self.x = 0;
+                            if p.y + self.y < 0px {self.y = -p.y;}
+                            if p.y + self.y > parent.height - 20px {self.y = parent.height - 20px - p.y;}
+                        } else {
+                        self.y = 0;
+                        if p.x + self.x < 0px || p.x < parent.width - 2px {self.x = min(0px, -p.x + parent.width - 2px);}
+                        if p.x + self.x > parent.width - 2px {self.x = parent.width - 2px - p.x;}
+                        }
                     }
-                    if root.logo-focused {
-                        root.logo-focused = false;
-                        if e.text == Key.Return || e.text == " " {
-                            if !e.repeat && !e.modifiers.alt {root.command("browse");}
+                    edited => {
+                        root.tool-focus = -1;
+                        if self.preedit-text == "" {
+                            root.editing = false;
+                            root.command("edit");
+                        }
+                    }
+                    key-pressed(e) => {
+                        if self.preedit-text != "" {return reject;}
+                        if root.binding-title != "" {
+                            root.keyboard(e.text,e.modifiers.control,e.modifiers.shift,e.modifiers.alt,e.repeat);
                             return accept;
                         }
-                        if e.text == Key.Escape || e.text == Key.Tab {return accept;}
-                    }
-                    if e.text == Key.Tab && e.modifiers.shift && root.menu == "" && root.inspection == "" && !root.settings && !root.noting {
-                        root.logo-focused = true;
-                        root.tool-focus = -1;
-                        return accept;
-                    }
-                    if root.tool-focus >= 0 {
-                        if root.mode-shortcut(e.text,e.modifiers.control,e.modifiers.shift,e.modifiers.alt) {
-                            if !e.repeat {
-                                root.tool-focus = -1;
-                                if root.noting {root.command("note-focus");}
+                        if root.logo-focused {
+                            root.logo-focused = false;
+                            if e.text == Key.Return || e.text == " " {
+                                if !e.repeat && !e.modifiers.alt {root.command("browse");}
+                                return accept;
                             }
+                            if e.text == Key.Escape || e.text == Key.Tab {return accept;}
+                        }
+                        if e.text == Key.Tab && e.modifiers.shift && root.menu == "" && root.inspection == "" && !root.settings && !root.noting {
+                            root.logo-focused = true;
+                            root.tool-focus = -1;
                             return accept;
                         }
-                        if e.text == Key.Return && e.modifiers.alt {return accept;}
-                        if e.text == Key.LeftArrow || e.text == Key.RightArrow {
-                            root.tool-focus = Math.mod(root.tool-focus + (e.text == Key.RightArrow ? 1 : root.modes.length - 1),root.modes.length);
-                            return accept;
+                        if root.tool-focus >= 0 {
+                            if root.mode-shortcut(e.text,e.modifiers.control,e.modifiers.shift,e.modifiers.alt) {
+                                if !e.repeat {
+                                    root.tool-focus = -1;
+                                    if root.noting {root.command("note-focus");}
+                                }
+                                return accept;
+                            }
+                            if e.text == Key.Return && e.modifiers.alt {return accept;}
+                            if e.text == Key.LeftArrow || e.text == Key.RightArrow {
+                                root.tool-focus = Math.mod(root.tool-focus + (e.text == Key.RightArrow ? 1 : root.modes.length - 1),root.modes.length);
+                                return accept;
+                            }
+                            let pending = root.tool-focus;
+                            root.tool-focus = -1;
+                            if e.text == Key.Escape {if root.noting {root.command("note-focus");} return accept;}
+                            if e.text == Key.Return {if !e.repeat {root.command(root.modes[pending]);} return accept;}
+                            if root.noting {root.command("note-focus"); return accept;}
                         }
-                        let pending = root.tool-focus;
-                        root.tool-focus = -1;
-                        if e.text == Key.Escape {if root.noting {root.command("note-focus");} return accept;}
-                        if e.text == Key.Return {if !e.repeat {root.command(root.modes[pending]);} return accept;}
-                        if root.noting {root.command("note-focus"); return accept;}
+                        if root.keyboard(e.text,e.modifiers.control,e.modifiers.shift,e.modifiers.alt,e.repeat) {return accept;}
+                        return reject;
                     }
-                    if root.keyboard(e.text,e.modifiers.control,e.modifiers.shift,e.modifiers.alt,e.repeat) {return accept;}
-                    return reject;
                 }
-            }
-            if root.media.active && !root.compact && !root.noting : TouchArea {
-                mouse-cursor: text;
-                clicked=>{root.editing = true; editor.focus();}
+                if root.media-visible && !root.compact && !root.noting : TouchArea {
+                    mouse-cursor: text;
+                    clicked=>{root.editing = true; editor.focus();}
+                }
             }
         }
         cmd := Rectangle {
-            x: (root.media.active ? player.x - 8px : parent.width - 13px) - self.width;
-            height: Metrics.button; width: root.query == "" && !root.chatting && !root.noting ? 0px : Metrics.button;
+            x: (root.media-visible ? player.x - 8px : parent.width - 14px - root.web-space) - self.width;
+            height: Metrics.button; width: root.chatting || (root.settings && root.query != "") ? Metrics.button : 0px;
             if root.chatting && Chat.streaming : IconButton {
                 art: @image-url("icons/stop.svg"); label: "停止"; primary: true; glyph: 17px;
                 choose=>{Chat.request("stop");}
@@ -460,22 +601,22 @@ export component App inherits Window {
                 art: @image-url("icons/send.svg"); label: "发送"; primary: true; glyph: 17px;
                 disabled: root.blank; choose=>{Chat.request("send");}
             }
-            if !root.noting && !root.chatting && root.query != "" : IconButton {
+            if root.settings && root.query != "" : IconButton {
                 art: @image-url("icons/x.svg"); label: "清空"; choose=>{root.command("clear");}
             }
         }
         player := Media {
-            visible: root.media.active; x: parent.width - 13px - self.width; y: 13px;
+            visible: root.media-visible; x: parent.width - 13px - self.width; y: 13px;
             info: root.media; compact: root.compact; reduced: root.reduced || !root.media.active;
             control(action)=>{root.command(action);}
         }
-        if root.media-focus && root.media.active : Rectangle {
+        if root.media-focus && root.media-visible : Rectangle {
             x: player.x; y: player.y; width: player.width; height: player.height;
             border-width: 1px; border-color: Palette.solid; border-radius: 7px;
         }
         if !root.collapsed : Rectangle {y: parent.height - 1px; height: 1px; background: Palette.edge; opacity: root.tools-below ? 1 : 0.6;}
     }
-    Rectangle {
+    toolbar := Rectangle {
         visible: !root.minimal;
         x: 0; y: root.tools-below ? parent.height - self.height : root.pin-space + Metrics.header; height: Metrics.toolbar;
         if root.noting : IconButton {
@@ -488,35 +629,50 @@ export component App inherits Window {
             x: 13px; width: 62px; pinned: root.note-pinned; reminded: root.note-reminded;
             format(op)=>{root.action("format",op);}
         }
+        if root.noting && root.reminder-countdown != "" : Rectangle {
+            x: 78px; width: 100px; height: 24px; border-radius: 6px;
+            background: countdown.has-hover ? Palette.light : transparent;
+            accessible-role: button; accessible-label: root.reminder-excerpt + " · " + root.reminder-countdown;
+            accessible-action-default => {root.edit-first(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);}
+            Text {x: 5px; width: parent.width - 10px; text: root.reminder-countdown; overflow: elide; font-size: 12px; color: root.reminder-due ? Palette.pin-red : Palette.accent;}
+            countdown := TouchArea {mouse-cursor: pointer; clicked=>{root.edit-first(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);}}
+        }
+        if root.noting && root.note-pin-input && !root.composing : Text {
+            x: root.reminder-countdown != "" ? 188px : 86px;
+            text: "回车置顶"; font-size: 12px; color: Palette.pin-red;
+        }
         if !root.home && !root.language && !root.search-menu : IconButton {
             x: root.settings ? 15px : 10px; segment: true; outlined: root.settings && root.selected == -2;
             art: @image-url("icons/back.svg"); label: "返回"; choose=>{root.command("back");}
         }
         if root.settings : Rectangle { x: 52px; height: 20px; width: 1px; background: Palette.edge; }
-        if !root.language && !root.file-mode : Text {
+        if !root.language && !root.file-mode && !root.app-miss : Text {
             x: root.search-menu ? 19px : root.settings ? 65px : 42px;
             font-weight: root.settings ? 600 : root.search-menu ? 500 : 400;
             text: root.search-menu ? (root.home || root.app-grid ? "全部应用" : "应用") : root.heading; font-size: 13px;
             color: all.has-hover && root.home ? Palette.accent : Palette.text; }
         // Keep the search actions next to their title, even with a bottom mode bar.
-        private property <length> label-width: root.file-mode ? (root.folders ? 74px : 96px) : root.app-grid ? 52px : 26px;
-        private property <bool> show-count: root.search-menu && !root.home && !root.footer && !root.prompt;
+        private property <length> label-width: root.file-mode ? 98px : root.app-grid ? 52px : 26px;
+        private property <bool> show-count: !root.app-miss && root.search-menu && !root.home && !root.footer && (!root.prompt || (root.file-mode && !root.blank));
         if root.file-mode : Rectangle {
-            x: 19px; width: parent.label-width; height: 24px; border-radius: 6px; background: Palette.light;
+            private property <bool> limited: root.filtered;
+            x: 14px; width: parent.label-width; height: 24px; border-radius: 7px;
+            background: limited ? Palette.light : scope-hit.has-hover ? Palette.selection : Palette.wash;
             accessible-role: button;
-            accessible-label: root.folders ? "仅文件夹" : "文件与文件夹";
+            accessible-label: root.file-scope;
             accessible-action-default => {root.command("search-type");}
-            Text {x: 7px; text: root.folders ? "仅文件夹 ▾" : "文件与文件夹 ▾"; color: Palette.accent; font-size: 12px; font-weight: 550;}
-            TouchArea {mouse-cursor: pointer; clicked=>{root.command("search-type");}}
+            Text {x: 7px; text: root.file-scope; color: parent.limited ? Palette.accent : Palette.muted; font-size: 12px; font-weight: 500;}
+            Image {x: 80px; width: 13px; height: 13px; source: @image-url("icons/arrow.svg"); transform-rotation: 90deg; colorize: parent.limited ? Palette.accent : Palette.muted;}
+            scope-hit := TouchArea {mouse-cursor: pointer; clicked=>{root.command("search-type");}}
         }
         count := Text {
-            x: 19px + parent.label-width + 6px; width: self.preferred-width;
+            x: 19px + parent.label-width + 6px; width: root.file-mode ? 29px : self.preferred-width;
             text: parent.show-count ? "· " + root.rows.length : "";
             color: Palette.muted; font-size: 13px;
         }
         private property <length> after-label: 19px + label-width + (show-count ? 6px + count.width : 0px) + 8px;
-        private property <length> more-x: root.home ? 103px : after-label + (root.offer-preview ? 71px : 0px);
-        if root.search-menu && !root.home : IconButton {
+        private property <length> more-x: root.app-miss ? 10px : root.home ? 103px : after-label + (root.offer-preview ? 71px : 0px);
+        if root.search-menu && !root.home && !root.app-miss : IconButton {
             x: parent.more-x + 34px; segment: true; art: @image-url("icons/back.svg"); label: "返回";
             choose=>{root.command("back");}
         }
@@ -526,6 +682,7 @@ export component App inherits Window {
         if root.chatting : ChatBar {x: 18px; width: 420px; height: 31px;}
         if root.offer-preview : PreviewButton {
             x: parent.after-label; width: 63px; height: 24px;
+            available: root.selected >= 0 || root.previewing;
             toggle=>{root.command("preview");}
         }
         if root.adding : Rectangle {
@@ -554,6 +711,7 @@ export component App inherits Window {
         if !root.language && !root.settings : IconButton {
             x: root.search-menu ? parent.more-x : parent.width - (root.footer ? 42px : 221px);
             width: root.search-menu ? 26px : Metrics.mode-width;
+            active: root.search-menu && root.held;
             segment: true; art: root.search-menu ? @image-url("icons/more.svg") : @image-url("icons/refresh.svg");
             label: root.search-menu ? "更多搜索操作" : "刷新应用"; glyph: 14px;
             choose=>{root.command(root.search-menu ? "search-more" : "refresh");}
@@ -570,24 +728,42 @@ export component App inherits Window {
         if root.footer : Rectangle {
             background: root.frost-active ? transparent : Palette.surface.with-alpha(0.72);
             Rectangle { y: 0; height: 1px; background: Palette.edge; }
-            Text {
+            private property <bool> shortcuts: root.search-hints && !root.language && !root.prompt &&
+                root.selected >= 0 && root.selected < root.rows.length;
+            if self.shortcuts : HorizontalLayout {
+                x: 19px; width: parent.width - 220px; height: 18px; y: 7px; alignment: start; spacing: 4px;
+                private property <bool> locate: root.file-mode && !root.rows[root.selected].can-open;
+                private property <bool> search-files: !root.home && !root.file-mode && root.mode == "apps" && !root.blank && root.files-enabled && !root.adding && !root.managing;
+                if !root.home : Text {
+                    text: root.rows.length + " 项  "; color: Palette.muted; font-size: 12px;
+                }
+                KeyHint {key: "↑";}
+                KeyHint {key: "↓";}
+                Text {text: "选择  "; color: Palette.muted; font-size: 12px;}
+                if self.search-files : KeyHint {key: Platform.os == OperatingSystemType.macos ? "⌘" : "Ctrl";}
+                if self.search-files : KeyHint {}
+                if self.search-files : Text {text: "搜文件  "; color: Palette.muted; font-size: 12px;}
+                if root.offer-preview && !root.previewing : KeyHint {key: "→";}
+                if root.offer-preview && !root.previewing : Text {text: "预览  "; color: Palette.muted; font-size: 12px;}
+                KeyHint {key: parent.locate ? (Platform.os == OperatingSystemType.macos ? "⌘ ⇧ E" : "Ctrl Shift E") : "";}
+                Text {text: parent.locate ? "定位" : root.rows[root.selected].id == "" || root.adding ? "添加收藏" : root.file-mode || root.rows[root.selected].folder ? "打开" : "打开窗口"; color: Palette.muted; font-size: 12px;}
+
+            }
+            if !self.shortcuts : Text {
                 x: 19px; width: parent.width - 220px;
                 color: Palette.muted; font-size: 12px; overflow: elide;
                 text: root.noting ? root.note-count + " 字" :
                     root.chatting ? (Chat.streaming ? "正在回复…" : root.enter-send ? "Enter  发送     Shift + Enter  换行" : Platform.os == OperatingSystemType.macos ? "⌘ Enter  发送" : "Ctrl + Enter  发送") :
-                    root.translating ? "↑ ↓  切换翻译方式" :
-                    root.prompt ? "" :
-                    !root.search-hints ? (root.home ? "" : root.rows.length > 0 ? root.rows.length + " 项" : root.empty) :
-                    root.file-mode ? root.rows.length + (root.previewing ? " 项 · 回车或双击打开" : " 项 · 打开") :
-                    root.selected >= 0 ? (root.rows[root.selected].id == "" ? "Enter  添加收藏" : "Enter  打开 " + root.rows[root.selected].label) : root.empty;
+                    root.translating ? "" :
+                    root.prompt || root.home || root.rows.length == 0 ? "" : root.rows.length + " 项";
             }
         }
         if root.modes.length > 1 : Rectangle {
             x: parent.width - 51px - self.width; y: (parent.height - self.height + (root.footer || root.tools-below ? 1px : -1px)) / 2;
             width: root.modes.length * 27px + 2px; height: 24px;
-            border-radius: 7px; background: Palette.hover;
+            border-radius: 7px; background: Palette.wash;
             for name[i] in root.modes : IconButton {
-                x: 1px + i * 27px; segment: true; glyph: 15px; active: root.mode == name; outlined: root.tool-focus == i;
+                x: 1px + i * 27px; segment: true; flat-mode: true; glyph: 15px; active: root.mode == name; outlined: root.tool-focus == i;
                 label: name == "apps" ? "应用" : name == "files" ? "文件搜索" : name == "translation" ? "翻译" : name == "note" ? "便签" : "AI 对话";
                 art: name == "apps" ? @image-url("icons/apps.svg") : name == "files" ? @image-url("icons/folder.svg") :
                     name == "translation" ? @image-url("icons/translate.svg") : name == "note" ? @image-url("icons/note.svg") : @image-url("icons/chatSpark.svg");
@@ -613,9 +789,23 @@ export component App inherits Window {
         if root.noting && Platform.os != OperatingSystemType.windows && root.detached && root.note-error == "" : Rectangle {
             x: 19px; width: parent.width - 38px; y: 12px; height: parent.height - 20px;
             clip: true;
-            Text { x: 0; y: 0; width: parent.width; height: parent.height - 34px;
-                vertical-alignment: top; text: root.desk-preview; wrap: word-wrap; overflow: elide;
-                color: Palette.text; font-size: 15px; }
+            Rectangle {
+                x: 0; y: 0; width: parent.width; height: max(0px, parent.height - 34px); clip: true;
+                VerticalLayout {
+                    x: 0; y: 0; width: parent.width; alignment: start;
+                    for line[i] in root.desk-preview : Rectangle {
+                        height: max(21px, paragraph.preferred-height + 3px);
+                        paragraph := Text {
+                            x: 0; y: 0; width: parent.width; vertical-alignment: top;
+                            text: line; wrap: word-wrap; color: Palette.text; font-size: 15px;
+                        }
+                        if i == root.pinned-line : Rectangle {
+                            x: 0; y: parent.height - 2px; width: min(parent.width, paragraph.preferred-width);
+                            height: 1.5px; background: Palette.pin-red;
+                        }
+                    }
+                }
+            }
             Rectangle { x: 0; y: parent.height - 29px; height: 27px; width: 122px; border-radius: 6px;
                 background: preview-hit.has-hover ? Palette.highlight : Palette.light;
                 Text { text: "前往桌面便签  ↗"; color: Palette.accent; font-size: 13px; horizontal-alignment: center; }
@@ -631,10 +821,11 @@ export component App inherits Window {
             category: root.category; selected: root.selected; options: root.options; version: root.version; filter: root.query;
             action(a,b)=>{root.action(a,b);}
         }
-        if root.translating : TranslationBody {x: root.shift * 42px; y: 0; width: parent.width; height: max(0px,parent.height - self.y); clip: true;}
-        if root.chatting : ChatBody {x: root.shift * 42px; y: 0; width: parent.width; height: max(0px,parent.height - self.y); clip: true;}
+        if root.translating : TranslationBody {x: root.shift * 14px; y: 0; width: parent.width; height: max(0px,parent.height - self.y); clip: true;}
+        if root.chatting : ChatBody {x: root.shift * 14px; y: 0; width: parent.width; height: max(0px,parent.height - self.y); clip: true;}
         if root.previewing : PreviewPane {
             split: root.footer;
+            show-paths: root.show-paths;
             x: parent.width - 240px; y: 0; width: 240px; height: max(0px,parent.height - self.y); clip: true;
             action(a,b)=>{root.action(a,b);}
         }
@@ -642,7 +833,7 @@ export component App inherits Window {
             // Clip rows before the padding so a sliver of the next row cannot be activated.
             private property <length> inset: root.home || root.prompt ? 0px : root.result-top;
             private property <length> end-inset: root.home || root.prompt ? 0px : root.result-bottom;
-            x: root.shift * 42px; y: inset; width: parent.width - (root.previewing ? 240px : 0px);
+            x: root.shift * 14px; y: inset; width: parent.width - (root.previewing ? 240px : 0px);
             height: max(0px, parent.height - self.y - end-inset);
             content-height: max(self.height, root.total - inset - end-inset); content-width: self.visible-width;
             content-y <=> root.scroll;
@@ -650,12 +841,17 @@ export component App inherits Window {
             // The user may also have moved the panel to a shorter work area.
             private property <length> lower-bound: min(0px,self.visible-height - self.content-height);
             changed lower-bound => {root.scroll = clamp(root.scroll, self.lower-bound, 0px);}
-            if root.prompt : SearchPrompt {
+            if root.file-tips : FileTips {
+                x: (list.visible-width - self.width) / 2; y: (list.visible-height - self.height) / 2;
+                filtered: root.filtered;
+            }
+            if root.prompt && !(root.file-mode && root.blank) : SearchPrompt {
                 x: 0; y: 0; width: list.visible-width;
-                files: root.file-mode; folders: root.folders; blank: root.blank; pinyin: root.pinyin;
+                files: root.file-mode; folders: root.folders; pinyin: root.pinyin;
                 message: root.empty; alternatives: root.alternatives;
+                filtered: root.file-mode && root.filtered && !root.busy;
                 add-favorite=>{root.command("add-favorite");}
-                scope=>{root.command("scope");} broaden=>{root.command("files");}
+                scope=>{root.command("scope");} broaden=>{root.command("mixed");}
             }
             if root.home && root.first-count > 0 : Caption {
                 x: 19px; y: root.caption-top; width: list.visible-width - 38px;
@@ -675,14 +871,54 @@ export component App inherits Window {
                     height: root.home-height;
                     width: root.column-edge(self.column + 1, parent.width) - self.x - Metrics.tile-gap;
                     entry: row; tile: true; selected: root.selected == i;
+                    hover(px,py) => {root.point-at(i,px,py);}
+                    context-at(px,py) => {root.menu-x = px; root.menu-y = py;}
                     sortable: i >= root.first-count && row.id != ""; parent-width: parent.width;
                     number: root.numbers && i < 9 && row.id != "" ? i + 1 : 0;
                     action(a,b)=>{root.action(a,b);}
                 }
             }
-            if !root.home && !root.prompt : results := Rectangle {
+            if root.app-miss : Rectangle {
+                x: 0; width: list.visible-width; height: 106px; y: max(0px,(list.visible-height - self.height)/2);
+                Image {
+                    y: 0; width: 30px; height: 30px; source: @image-url("icons/search.svg");
+                    colorize: Palette.faint; opacity: 0.68;
+                }
+                Text {
+                    y: 42px; height: 20px; text: root.empty; color: Palette.ink; font-size: 14px;
+                    font-weight: 600; horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    x: 0; y: 74px; width: parent.width; height: 32px; spacing: 7px; alignment: center;
+                    if root.files-enabled : SearchAlternative {
+                        label: "搜索文件"; art: @image-url("icons/folder.svg");
+                        shortcut: root.search-hints ? root.cycle-shortcut : "";
+                        choose=>{root.command("files");}
+                    }
+                    if root.translation-enabled : SearchAlternative {
+                        label: "翻译"; shortcut: !root.search-hints ? "" :
+                            Platform.os == OperatingSystemType.macos ? "⌘ ⇧ Enter" : "Ctrl + Shift + Enter";
+                        choose=>{root.command("translation");}
+                    }
+                    SearchAlternative {
+                        label: root.engine + " 搜索"; art: @image-url("icons/globe.svg");
+                        shortcut: root.search-hints ? root.web-key : "";
+                        choose=>{root.command("web");}
+                    }
+                }
+            }
+            if !root.home && !root.prompt && !root.app-miss : results := Rectangle {
                 x: root.app-grid ? 11px : 9px; y: 0;
                 width: list.visible-width - 2 * self.x; height: root.total - list.inset - list.end-inset;
+                if !root.app-grid && root.selected >= 0 : Rectangle {
+                    private property <length> destination: root.selected * root.result-stride;
+                    private property <length> slide: destination;
+                    animate slide { duration: !root.keyboard-selection || root.reduced ? 0ms : 110ms; easing: ease-out; }
+                    y: root.keyboard-selection ? slide : destination;
+                    width: parent.width; height: root.result-height;
+                    border-radius: root.single-row ? 8px : 10px;
+                    background: Palette.selection; border-width: 1px; border-color: Palette.selection-edge;
+                }
                 for item[i] in root.result-count : Choice {
                     private property <int> index: root.result-first + i;
                     private property <int> column: Math.mod(self.index, root.result-columns);
@@ -690,6 +926,11 @@ export component App inherits Window {
                     y: Math.floor(self.index / root.result-columns) * root.result-stride;
                     width: root.column-edge(self.column + 1, parent.width) - self.x - Metrics.tile-gap;
                     height: root.result-height; tile: root.app-grid; selected: root.selected == self.index;
+                    paint-selection: root.app-grid;
+                    compact: root.single-row; hints: root.search-hints;
+                    hover(px,py) => {root.point-at(self.index,px,py);}
+                    context-at(px,py) => {root.menu-x = px; root.menu-y = py;}
+                    drag-out => {if root.file-mode {root.drag-file(self.index);}}
                     previewing: root.previewing; adding: root.adding;
                     entry: root.rows[self.index]; action(a,b)=>{root.action(a,b);}
                 }
@@ -709,6 +950,13 @@ export component App inherits Window {
     if root.menu != "" : Rectangle {
         TouchArea {clicked=>{root.command("dismiss");}}
         ContextMenu {
+            private property <bool> tools: root.actions.length > 0 && root.actions[0].id.starts-with("toolbar-");
+            private property <length> anchor-x: self.tools ? (root.actions[0].id == "toolbar-mixed" ? 14px : toolbar.more-x) :
+                root.menu-x >= 0px ? root.menu-x + 3px : (parent.width - self.width) / 2;
+            private property <length> anchor-y: self.tools ? (root.tools-below ? toolbar.y - self.height : toolbar.y + toolbar.height) :
+                root.menu-y >= 0px ? root.menu-y + 3px : (parent.height - self.height) / 2;
+            x: clamp(self.anchor-x, 8px, max(8px, parent.width - self.width - 8px));
+            y: clamp(self.anchor-y, 8px, max(8px, parent.height - self.height - 8px));
             copy-shortcut: root.file-mode && root.anchor == root.cursor;
             title: root.menu; items: root.actions; selected <=> root.menu-index;
             choose(index) => { root.action("choose",index); }

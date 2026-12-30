@@ -43,7 +43,7 @@ impl State {
         if !self.panel.note || ui.get_detached() {
             return Ok(());
         }
-        let desk = DeskWindow::new().map_err(|e| e.to_string())?;
+        let desk = crate::components::desk_window().map_err(|e| e.to_string())?;
         desk.global::<Palette>()
             .set_dark(ui.global::<Palette>().get_dark());
         desk.global::<Palette>().set_frost(ui.get_frost_active());
@@ -67,7 +67,7 @@ impl State {
             CloseRequestResponse::KeepWindowShown
         });
         #[cfg(windows)]
-        window::watch_desk_icon(desk.window());
+        window::watch_desk(desk.window());
         desk.show().map_err(|e| e.to_string())?;
         self.note.desk = Some(desk);
         ui.set_detached(true);
@@ -262,7 +262,7 @@ impl State {
         self.v2.desk.open = false;
         self.v2.desk.edge = 0;
         self.persist_interaction();
-        ui.set_desk_preview("".into());
+        ui.set_desk_preview(Default::default());
         let _ = view.hide();
     }
     pub(in crate::presentation) fn desk_command(&mut self, ui: &App, name: &str) {

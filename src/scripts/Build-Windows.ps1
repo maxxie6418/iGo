@@ -3,6 +3,7 @@
 param(
     [switch]$Offline,
     [switch]$Verify,
+    [switch]$IndexServicePreview,
     [Parameter(ParameterSetName='Dictionary')][switch]$WithDictionary,
     [Parameter(ParameterSetName='Lite')][switch]$Lite
 )
@@ -26,10 +27,22 @@ if(!$Lite){
 }
 $info=cargo metadata @common --format-version 1 --no-deps | ConvertFrom-Json
 if($LASTEXITCODE){throw 'Cannot read the locked workspace'}
-cargo build @common --release -p igo-desktop
-if($LASTEXITCODE){throw 'Release build failed'}
-cargo test @common --release --workspace
-if($LASTEXITCODE){throw 'Workspace tests failed'}
+$previousIndexer=$env:IGO_BUNDLED_INDEXER
+try {
+    # Keep the privileged path out of regular builds pending service acceptance.
+    $env:IGO_BUNDLED_INDEXER=$null
+    if($IndexServicePreview){
+        cargo build @common --release -p igo-indexer
+        if($LASTEXITCODE){throw 'Index helper build failed'}
+        $env:IGO_BUNDLED_INDEXER=Join-Path $info.target_directory 'release/igo-indexer.exe'
+    }
+    cargo build @common --release -p igo-desktop
+    if($LASTEXITCODE){throw 'Release build failed'}
+    cargo test @common --release --workspace
+    if($LASTEXITCODE){throw 'Workspace tests failed'}
+} finally {
+    $env:IGO_BUNDLED_INDEXER=$previousIndexer
+}
 $binary=Join-Path $info.target_directory 'release/iGo.exe'
 if($Verify){
     pwsh -NoProfile -File "$PSScriptRoot/Verify-Windows.ps1" -Exe $binary -Extended

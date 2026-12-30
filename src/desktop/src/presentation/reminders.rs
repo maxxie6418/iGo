@@ -49,10 +49,24 @@ fn selected_time(op: &str, prior: u64, t: u64, input: &str) -> Option<u64> {
 struct Popup {
     sheet: ReminderSheet,
     target: Reminder,
+    draft: Option<String>,
+    anchor: Option<[f32; 2]>,
     alert: bool,
 }
+fn beside([x, y]: [i32; 2], [w, h]: [i32; 2], gap: i32, top: i32, y_max: i32) -> (i32, i32) {
+    let above = y - gap - h;
+    let below = y + gap;
+    (
+        x - w / 2,
+        if below <= y_max || (above < top && below - y_max < top - above) {
+            below
+        } else {
+            above
+        },
+    )
+}
 impl Popup {
-    fn place(&self, owner: &slint::Window) {
+    fn place(&self, owner: &slint::Window, anchor: Option<[f32; 2]>) {
         let host = self.sheet.window();
         let [left, top, right, bottom] = window::desk_area(owner);
         let margin = (16. * host.scale_factor()) as i32;
@@ -60,6 +74,19 @@ impl Popup {
         let y_max = (bottom - host.size().height as i32 - margin).max(top);
         let (x, y) = if self.alert {
             (x_max, y_max)
+        } else if let Some([x, y]) = anchor {
+            let origin = owner.position();
+            let scale = owner.scale_factor();
+            beside(
+                [
+                    origin.x + (x * scale).round() as i32,
+                    origin.y + (y * scale).round() as i32,
+                ],
+                [host.size().width as i32, host.size().height as i32],
+                (18. * scale).round() as i32,
+                top,
+                y_max,
+            )
         } else if owner.is_visible() {
             let origin = owner.position();
             (
@@ -163,7 +190,7 @@ impl Schedule {
             .sort_by_key(|entry| (entry.at, rows.get(&entry.id).map_or(usize::MAX, |r| r.0)));
         self.dismissed
             .retain(|id| rows.contains_key(id) || self.unlinked.contains(id));
-        if let Some(p) = self.popup.as_mut() {
+        if let Some(p) = self.popup.as_mut().filter(|p| p.draft.is_none()) {
             if let Some((_, text)) = rows.get(&p.target.id) {
                 p.target.text = excerpt(text)
             } else if !self.unlinked.contains(&p.target.id) {
@@ -207,6 +234,8 @@ impl Schedule {
         });
         let popup = Popup {
             target,
+            draft: None,
+            anchor: None,
             sheet,
             alert,
         };
@@ -260,17 +289,35 @@ impl State {
     }
     pub(super) fn first_reminder(&mut self, ui: &App) {
         if let Some(first) = self.reminders.items.first().cloned() {
-            self.reveal_paragraph(ui, &first.id);
-            if self.has_reminder(&first.id) {
-                self.edit_reminder(ui, first.id, first.text);
-            }
+            self.open_editor(
+                ui,
+                Some(first.id),
+                &first.text,
+                Some([ui.get_reminder_x(), ui.get_reminder_y()]),
+            );
         }
     }
+    pub(super) fn query_reminder(&mut self, ui: &App, value: &str) {
+        self.open_editor(ui, None, value, None);
+    }
+
     pub(super) fn edit_reminder(&mut self, ui: &App, id: String, text: String) {
         if id.is_empty() || text.trim().is_empty() {
             self.toast(ui, "请把光标放在要提醒的文字中");
             return;
         }
+        self.open_editor(ui, Some(id), &text, None);
+    }
+
+    fn open_editor(
+        &mut self,
+        ui: &App,
+        existing: Option<String>,
+        text: &str,
+        anchor: Option<[f32; 2]>,
+    ) {
+        let draft = existing.is_none();
+        let id = existing.unwrap_or_default();
         if self.reminders.blocked {
             self.toast(ui, "提醒文件不可用，已保留原件");
             return;
@@ -283,18 +330,47 @@ impl State {
             .map_or(0, |r| r.at);
         let entry = Reminder {
             id,
-            text: excerpt(&text),
+            text: excerpt(text),
             at,
         };
         if self.reminders.open(ui, entry, false).is_err() {
             self.toast(ui, "无法打开提醒设置");
-        } else if let Some(p) = &self.reminders.popup {
+        } else {
             self.reminders.material(ui, self.v2.frost);
-            p.place(self.desk_window().unwrap_or(ui.window()));
+            if let Some(p) = &mut self.reminders.popup {
+                p.draft = draft.then(|| text.to_owned());
+                p.anchor = anchor;
+            }
+            let owner = if draft || anchor.is_some() {
+                ui.window()
+            } else {
+                self.desk_window().unwrap_or(ui.window())
+            };
+            if let Some(p) = &self.reminders.popup {
+                p.place(owner, anchor);
+            }
         }
         self.refresh_reminders(ui);
     }
     pub(super) fn reminder_action(&mut self, ui: &App, message: &str) {
+        #[cfg(windows)]
+        if let Some(args) = message.strip_prefix("main-edit:") {
+            let mut parts = args.splitn(3, ':');
+            if self.panel.note
+                && let (Some(x), Some(y), Some(id)) = (parts.next(), parts.next(), parts.next())
+                && let (Ok(x), Ok(y)) = (x.parse::<i32>(), y.parse::<i32>())
+                && let Some(item) = self.reminders.items.iter().find(|r| r.id == id).cloned()
+            {
+                let scale = ui.window().scale_factor();
+                self.open_editor(
+                    ui,
+                    Some(item.id),
+                    &item.text,
+                    Some([x as f32 / scale, y as f32 / scale]),
+                );
+            }
+            return;
+        }
         if let Some(id) = message.strip_prefix("edit:") {
             if self.panel.note
                 && let Some(item) = self.reminders.items.iter().find(|r| r.id == id).cloned()
@@ -319,7 +395,11 @@ impl State {
         #[cfg(windows)]
         if op == "frame" {
             self.reminders.material(ui, self.v2.frost);
-            window::round_sheet(&p.sheet);
+            if p.anchor.is_some() {
+                p.place(ui.window(), p.anchor);
+            } else {
+                window::round_sheet(&p.sheet);
+            }
             return;
         }
         let mut entry = p.target.clone();
@@ -342,7 +422,23 @@ impl State {
                 };
                 entry.at = at;
             }
+            // A timer from the query is a draft until a valid deadline is chosen.
+            // Closing the sheet must not append an orphaned note.
+            let draft = p.draft.clone();
             self.reminders.popup = None;
+            if let Some(value) = draft {
+                if op == "remove"
+                    || ui.get_composing()
+                    || self.line_parts(&ui.get_query()).1 != value
+                {
+                    self.toast(ui, "输入已改变，请重新设置计时");
+                    return;
+                }
+                let Some(id) = self.append_line(ui, &value, false, true) else {
+                    return;
+                };
+                entry.id = id;
+            }
             self.reminders.dismissed.remove(&entry.id);
             if op == "remove" {
                 self.reminders.unlinked.remove(&entry.id);
@@ -374,7 +470,6 @@ impl State {
         let t = now();
         let s = &mut self.reminders;
         s.timer.stop();
-        #[cfg(target_os = "macos")]
         if self.note.ready && (ui.window().is_visible() || ui.get_detached()) {
             let mut clocks = Vec::new();
             if !s.items.is_empty() && self.panel.note {
@@ -424,7 +519,7 @@ impl State {
             }
             s.material(ui, self.v2.frost);
             if let Some(p) = &s.popup {
-                p.place(ui.window());
+                p.place(ui.window(), None);
             }
         }
         if let Some(next) = s.items.iter().find(|r| r.at > t) {
@@ -448,6 +543,42 @@ impl State {
     }
 }
 
+#[cfg(test)]
+impl super::Controller {
+    #[allow(dead_code)]
+    pub fn fixture_timer_position(&self, ui: &App) {
+        let s = self.0.borrow();
+        let p = s
+            .reminders
+            .popup
+            .as_ref()
+            .expect("timer button opens editor");
+        assert_eq!(p.target.text, "取快递");
+        assert!(p.draft.is_none() && !p.alert);
+        let w = p.sheet.window();
+        let origin = ui.window().position();
+        let scale = ui.window().scale_factor();
+        let x = origin.x + (ui.get_reminder_x() * scale).round() as i32;
+        let y = origin.y + (ui.get_reminder_y() * scale).round() as i32;
+        let pos = w.position();
+        let bottom = pos.y + w.size().height as i32;
+        assert!((pos.x..pos.x + w.size().width as i32).contains(&x));
+        assert!(
+            ((pos.y - y).abs().min((bottom - y).abs()) as f32 - 18. * scale).abs() < 4.,
+            "button {x} {y}, sheet {pos:?} bottom {bottom}"
+        );
+    }
+    #[allow(dead_code)]
+    pub fn fixture_timer(&self, ui: &App, op: &str) {
+        let s = self.0.borrow();
+        let popup = s.reminders.popup.as_ref().unwrap();
+        assert!(popup.draft.is_some());
+        let seq = s.reminders.sequence;
+        drop(s);
+        ui.invoke_command(format!("alarm:{seq}:{op}").into());
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 #[allow(dead_code)]
 impl super::Controller {
@@ -468,6 +599,11 @@ impl super::Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn timer_follows_button_across_work_areas() {
+        assert_eq!(beside([-500, 120], [300, 200], 18, 0, 700), (-650, 138));
+        assert_eq!(beside([500, 800], [450, 300], 27, 0, 600), (275, 473));
+    }
     #[test]
     fn delay_from_deadline_or_current_instant() {
         assert_eq!(selected_time("5", 2000, 1000, ""), Some(2300));

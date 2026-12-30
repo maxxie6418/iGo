@@ -1,6 +1,6 @@
-//! One multi-resolution icon group for the notification area and all Slint windows.
+//! Multi-resolution icons for the notification area, launcher and reminders.
 use slint::winit_030::{
-    EventResult, WinitWindowAccessor,
+    WinitWindowAccessor,
     winit::{
         dpi::PhysicalSize,
         event::WindowEvent,
@@ -77,17 +77,6 @@ impl WindowIcons {
             }
         });
     }
-}
-
-pub(crate) fn watch_desk_icon(window: &slint::Window) {
-    let icons = WindowIcons::default();
-    window.on_winit_window_event(move |window, event| {
-        icons.sync(window, event);
-        if matches!(event, WindowEvent::RedrawRequested) {
-            super::desk_frame(window);
-        }
-        EventResult::Propagate
-    });
 }
 
 #[cfg(test)]

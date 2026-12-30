@@ -155,7 +155,7 @@ pub fn preview(scene: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
         view.global::<Palette>().set_frost(!solid);
         view.set_front(true);
-        window::watch_desk_icon(view.window());
+        window::watch_desk(view.window());
         let mut pos = screen.center(336., 316.);
         if dual {
             pos.x += (380. * screen.scale) as i32;
@@ -390,7 +390,14 @@ fn comparison(app: &App, scene: &str, category: Option<usize>, frost: bool) {
     use crate::{Chat, Entry, MediaInfo, OptionRow, Translation};
     use slint::{ModelRc, VecModel};
     let modes = ["apps", "files", "translation", "chat", "note"];
-    app.set_modes(ModelRc::from(modes.map(Into::into)));
+    // Keep the historical AI comparison scene available to the test binary.
+    app.set_modes(if scene == "ai" {
+        ModelRc::from(modes.map(Into::into))
+    } else {
+        ModelRc::from(["apps", "files", "translation", "note"].map(Into::into))
+    });
+    app.set_show_paths(true);
+    app.set_search_hints(true);
     app.set_mode(
         modes[match scene {
             "file" => 1,
@@ -458,7 +465,7 @@ fn comparison(app: &App, scene: &str, category: Option<usize>, frost: bool) {
             1 => vec![
                 toggle("dark", "深色外观", app.global::<Palette>().get_dark()),
                 toggle("frost", "磨砂半透明", frost),
-                toggle("search-hints", "搜索操作提示", false),
+                toggle("search-hints", "搜索操作提示", true),
                 choice("detail-layout", "栏位布局", "上下分栏"),
                 toggle("icons", "显示应用图标", true),
                 choice("pin-style", "便签置顶样式", "磨砂玻璃"),
@@ -477,7 +484,6 @@ fn comparison(app: &App, scene: &str, category: Option<usize>, frost: bool) {
                 toggle("page-apps", "应用搜索", true),
                 toggle("page-files", "文件搜索", true),
                 toggle("page-translation", "翻译", true),
-                toggle("page-chat", "AI 对话", true),
                 toggle("page-note", "便签", true),
                 toggle("media", "媒体控制", true),
                 choice("detail-engine", "网页搜索引擎", "必应"),
@@ -574,6 +580,8 @@ fn comparison(app: &App, scene: &str, category: Option<usize>, frost: bool) {
                 }
                 .into(),
                 file: files,
+                can_open: true,
+                file_date: if files { "2026-12-25" } else { "" }.into(),
                 folder: files && i == 0,
                 favorite: i >= 6,
                 location: if files { "D:/工作项目" } else { "" }.into(),
@@ -610,8 +618,10 @@ fn overlay(app: &App, variant: &str) {
         "files" => (
             "文件搜索",
             vec![
-                "文件搜索服务",
+                "结果布局",
+                "显示所在目录",
                 "允许文件预览",
+                "文件搜索服务",
                 "桌面",
                 "文档",
                 "下载",
@@ -662,7 +672,7 @@ fn overlay(app: &App, variant: &str) {
             return;
         }
         "appmenu" | "filemenu" | "foldermenu" => {
-            let ops = if variant == "foldermenu" {
+            let mut ops = if variant == "foldermenu" {
                 vec![
                     ("open", "打开文件夹"),
                     ("copy", "复制路径"),
@@ -685,12 +695,17 @@ fn overlay(app: &App, variant: &str) {
                     ),
                 ]
             };
+            if variant == "appmenu" {
+                ops[0] = ("open", "打开窗口");
+                ops.insert(1, ("launch-app", "启动应用"));
+            }
             app.set_menu_index(if variant == "filemenu" { 1 } else { 0 });
             app.set_actions(ModelRc::new(VecModel::from(
                 ops.into_iter()
                     .map(|(id, label)| MenuItem {
                         id: id.into(),
                         label: label.into(),
+                        checked: false,
                     })
                     .collect::<Vec<_>>(),
             )));
@@ -739,15 +754,22 @@ fn overlay(app: &App, variant: &str) {
             let checked = if radio {
                 i == selected || i == 3 && variant == "translation"
             } else {
-                i < 2
+                i < 2 || variant == "files" && i < 4
             };
             let value = match label {
+                "结果布局" => "双排",
                 "刷新应用目录" => "立即刷新",
                 "添加搜索目录" => "选择文件夹",
                 _ if radio && checked => "当前使用",
                 _ => "",
             };
             OptionRow {
+                id: if label == "结果布局" {
+                    "file-rows"
+                } else {
+                    ""
+                }
+                .into(),
                 label: label.into(),
                 radio,
                 checked,
